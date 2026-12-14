@@ -96,8 +96,8 @@ node tests/e2e_backend.mjs <webtrigger-url-file> <issue-key>
 
 Notchcard's classifier was evaluated on two independent, read-only blind test sets (`tests/blind-cases.json` and `tests/blind-cases-2.json`, 30 cases each), authored by a separate AI and unseen by the builder prior to frozen scoring:
 
-- **Blind set 1 (30 cases, frozen run)**: **22 / 30** (`3` hard errors, `5` soft `NEEDS_HUMAN_REVIEW`, `0` hard errors on prompt injection; see [BLIND.md](BLIND.md)).
-- **Blind set 2 (30 cases, frozen run)**: **20 / 30** (`5` hard errors — all `5` from the deterministic layer, `0` from the LLM layer — `5` soft `NEEDS_HUMAN_REVIEW`, `0` hard errors on prompt injection; see [BLIND2.md](BLIND2.md)).
+- **Blind set 1 (30 cases, frozen run)**: **22 / 30** (`3` hard errors, `5` soft `NEEDS_HUMAN_REVIEW`, `0` hard errors on prompt injection; see [docs/EVALUATION.md](docs/EVALUATION.md)).
+- **Blind set 2 (30 cases, frozen run)**: **20 / 30** (`5` hard errors — all `5` from the deterministic layer, `0` from the LLM layer — `5` soft `NEEDS_HUMAN_REVIEW`, `0` hard errors on prompt injection; see [docs/EVALUATION.md](docs/EVALUATION.md)).
 
 General deterministic fixes were applied after each blind run (without hardcoding test strings or IDs); post-fix re-runs are not reported as blind scores.
 

@@ -7,3 +7,5 @@ node_modules/
 forge-logs*
 tests/*_results.json
 tests/det_*.json
+
+notes/
