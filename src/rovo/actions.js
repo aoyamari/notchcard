@@ -11,7 +11,8 @@ async function ensureSchema() {
 
 /**
  * Rovo action: rounds-left
- * Reads briefs + rubric_snapshots from Forge SQL to report remaining included revision rounds.
+ * Reads briefs + rubric_snapshots + change_sets + classifications + notches + brief_versions
+ * from Forge SQL to return remaining rounds AND full grounded per-version change history.
  */
 export async function roundsLeftAction(payload) {
   await ensureSchema();
@@ -33,7 +34,90 @@ export async function roundsLeftAction(payload) {
 
   const row = res?.rows?.[0];
   if (!row) {
-    return { ok: false, issueKey, message: `No Notchcard revision card found for ${issueKey}.` };
+    return {
+      ok: false,
+      issueKey,
+      changeHistory: [],
+      burnedRoundsDetail: [],
+      pendingReview: null,
+      message: `No Notchcard revision card found for ${issueKey}.`,
+    };
+  }
+
+  const [verRes, csRes, clsRes, notchRes] = await Promise.all([
+    sql
+      .prepare(`SELECT * FROM brief_versions WHERE brief_id = ? ORDER BY brief_version ASC`)
+      .bindParams(row.id)
+      .execute(),
+    sql
+      .prepare(`SELECT * FROM change_sets WHERE brief_id = ? ORDER BY to_version ASC`)
+      .bindParams(row.id)
+      .execute(),
+    sql
+      .prepare(
+        `SELECT c.change_set_id, c.field_name, c.verdict, c.reason, c.salami_escalated
+         FROM classifications c
+         JOIN change_sets cs ON cs.id = c.change_set_id
+         WHERE cs.brief_id = ?`
+      )
+      .bindParams(row.id)
+      .execute(),
+    sql
+      .prepare(`SELECT round_number, change_set_id, reason FROM notches WHERE brief_id = ? ORDER BY round_number ASC`)
+      .bindParams(row.id)
+      .execute(),
+  ]);
+
+  const verMap = new Map((verRes?.rows || []).map((v) => [Number(v.brief_version), v]));
+  const notchByCs = new Map((notchRes?.rows || []).map((n) => [n.change_set_id, n]));
+  const clsByCs = new Map();
+  for (const c of clsRes?.rows || []) {
+    if (!clsByCs.has(c.change_set_id)) clsByCs.set(c.change_set_id, []);
+    clsByCs.get(c.change_set_id).push(c);
+  }
+
+  const changeSets = csRes?.rows || [];
+  const latestCsId = changeSets.length > 0 ? changeSets[changeSets.length - 1].id : null;
+
+  const changeHistory = [];
+  const burnedRoundsDetail = [];
+  let pendingReview = null;
+
+  for (const cs of changeSets) {
+    const fromV = Number(cs.from_version);
+    const toV = Number(cs.to_version);
+    const fromRow = verMap.get(fromV) || {};
+    const toRow = verMap.get(toV) || {};
+    const notch = notchByCs.get(cs.id) || null;
+    const clsList = clsByCs.get(cs.id) || [];
+    const fields = String(cs.changed_fields || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    for (const f of fields) {
+      const cls = clsList.find((c) => c.field_name === f) || clsList[0] || {};
+      const verdict = cls.verdict || 'UNKNOWN';
+      const isPending = cs.id === latestCsId && verdict === 'NEEDS_HUMAN_REVIEW';
+      const entry = {
+        fromVersion: fromV,
+        toVersion: toV,
+        field: f,
+        oldText: fromRow[f] ?? '',
+        newText: toRow[f] ?? '',
+        verdict,
+        reason: cls.reason || notch?.reason || '',
+        roundBurned: notch ? Number(notch.round_number) : null,
+        pendingHumanReview: isPending,
+      };
+      changeHistory.push(entry);
+      if (notch && verdict === 'MATERIAL') {
+        burnedRoundsDetail.push(entry);
+      }
+      if (isPending) {
+        pendingReview = entry;
+      }
+    }
   }
 
   const included = Number(row.included_rounds);
@@ -51,7 +135,10 @@ export async function roundsLeftAction(payload) {
     currentBriefVersion: Number(row.current_brief_version),
     baselineBriefVersion: Number(row.baseline_brief_version),
     rubricVersion: row.rubric_version || '1.0.0',
-    summary: `${row.issue_key} (${row.campaign_name}) has ${remaining} of ${included} included revision rounds remaining (${burned} burned, currently on Brief v${row.current_brief_version}, Rubric v${row.rubric_version || '1.0.0'}).`,
+    burnedRoundsDetail,
+    pendingReview,
+    changeHistory,
+    summary: `${row.issue_key} (${row.campaign_name}) has ${remaining} of ${included} included revision rounds remaining (${burned} burned, currently on Brief v${row.current_brief_version}, Baseline v${row.baseline_brief_version}, Rubric v${row.rubric_version || '1.0.0'}).`,
   };
 }
 
