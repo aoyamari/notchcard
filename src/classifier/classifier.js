@@ -51,8 +51,28 @@ const POLARITY_OPPOSITES = [
   ['harus', 'boleh'],
 ];
 
+const NUMBER_WORDS = {
+  zero: '0', one: '1', two: '2', three: '3', four: '4', five: '5',
+  six: '6', seven: '7', eight: '8', nine: '9', ten: '10',
+  eleven: '11', twelve: '12', thirteen: '13', fourteen: '14', fifteen: '15',
+  sixteen: '16', seventeen: '17', eighteen: '18', nineteen: '19', twenty: '20',
+};
+
+const STANDARD_RATIO_STRINGS = new Set([
+  '1:1', '4:5', '5:4', '9:16', '16:9', '4:3', '3:4', '3:2', '2:3', '21:9', '16:10',
+]);
+
+function extractLegalQualifiers(text) {
+  return (String(text ?? '').match(/[*†‡®™©]/g) || []).sort().join('');
+}
+
+function roundPxWithinTol(val, tol = 0.5) {
+  const nearest = Math.round(val);
+  return Math.abs(val - nearest) <= tol ? nearest : Number(val.toFixed(1));
+}
+
 /**
- * General canonicalization of typographic glyphs, units, numbers, dimensions, and ratios.
+ * General canonicalization of typographic glyphs, number words, timecodes, units, numbers, dimensions, and ratios.
  */
 export function canonicalizeUnitsAndGlyphs(raw) {
   let s = String(raw ?? '')
@@ -62,14 +82,57 @@ export function canonicalizeUnitsAndGlyphs(raw) {
     .replace(/[\u2013\u2014]/g, '-')
     .replace(/\u00A0/g, ' ');
 
+  // 1. Canonicalize cardinal number words (one..twenty, a/an pair, dozen) to digits
+  s = s.replace(/\b(?:a|an)\s+dozen\b/gi, '12');
+  s = s.replace(/\bdozen\b/gi, '12');
+  s = s.replace(/\b(?:a|an)\s+pair\s+of\b/gi, '2');
+  s = s.replace(/\b(?:a|an)\s+pair\b/gi, '2');
+  s = s.replace(
+    /(?<![-\w])(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)(?![-\w])/gi,
+    (m) => NUMBER_WORDS[m.toLowerCase()] || m
+  );
+
   // Normalize thousands separators inside numbers: 1,000 -> 1000 (not decimals like 1.5)
   s = s.replace(/\b(\d{1,3}(?:,\d{3})+)\b/g, (m) => m.replace(/,/g, ''));
 
-  // Normalize dimensions: 1080 × 1080 px / 1080 x 1080px / 1080*1080 -> 1080x1080px (preserving order!)
+  // 2. Timecode durations (H:MM:SS, 0:SS, or M:SS in duration context) -> seconds BEFORE aspect ratios
+  const hasDurationCtx = /\b(?:length|duration|max|min|sec|seconds?|time|spot|video|clip|reel|cutdown|run)\b/i.test(s);
+  const hasAspectCtx = /\b(?:aspect|ratio)\b/i.test(s);
+  s = s.replace(/\b(\d{1,2}):([0-5]\d):([0-5]\d)\b/g, (_, h, m, sec) => `${Number(h) * 3600 + Number(m) * 60 + Number(sec)}s`);
+  s = s.replace(/\b0:([0-5]\d)\b/g, (_, sec) => `${Number(sec)}s`);
+  if (hasDurationCtx && !hasAspectCtx) {
+    s = s.replace(/\b(\d{1,2}):([0-5]\d)\b/g, (full, m, sec) => {
+      const normalizedRatio = `${Number(m)}:${Number(sec)}`;
+      if (STANDARD_RATIO_STRINGS.has(normalizedRatio)) return full;
+      return `${Number(m) * 60 + Number(sec)}s`;
+    });
+  }
+
+  // 3. Decimal & physical-unit dimensions: convert mm/cm/in -> px when DPI is stated (tolerance 0.5px)
+  const dpiMatch = s.match(/(?:@\s*)?(\d+(?:\.\d+)?)\s*dpi\b/i);
+  const dpiVal = dpiMatch ? Number(dpiMatch[1]) : null;
+  let convertedPhysicalDim = false;
   s = s.replace(
-    /\b(\d+)\s*(?:[xX×*]|\bby\b)\s*(\d+)\s*(px|pixels?)?\b/gi,
-    (_, w, h) => `${Number(w)}x${Number(h)}px`
+    /\b(\d+(?:\.\d+)?)\s*(?:[xX×*]|\bby\b)\s*(\d+(?:\.\d+)?)\s*(mm|cm|in|inches|px|pixels?)?\b/gi,
+    (_, wStr, hStr, unitRaw) => {
+      const w = Number(wStr);
+      const h = Number(hStr);
+      const u = (unitRaw || 'px').toLowerCase();
+      if ((u === 'mm' || u === 'cm' || u === 'in' || u === 'inches') && dpiVal && dpiVal > 0) {
+        const factor = u === 'mm' ? dpiVal / 25.4 : u === 'cm' ? dpiVal / 2.54 : dpiVal;
+        convertedPhysicalDim = true;
+        return `${roundPxWithinTol(w * factor)}x${roundPxWithinTol(h * factor)}px`;
+      }
+      if (u === 'mm' || u === 'cm' || u === 'in' || u === 'inches') {
+        const normU = u === 'inches' ? 'in' : u;
+        return `${w}x${h}${normU}`;
+      }
+      return `${w}x${h}px`;
+    }
   );
+  if (convertedPhysicalDim) {
+    s = s.replace(/(?:@\s*)?\b\d+(?:\.\d+)?\s*dpi\b/gi, ' ');
+  }
 
   // Normalize aspect ratios preserving order: 16 : 9 -> 16:9
   s = s.replace(/\b(\d+)\s*:\s*(\d+)\b/g, (_, a, b) => `${Number(a)}:${Number(b)}`);
@@ -157,9 +220,40 @@ export function parseCalendarDate(raw) {
 function extractNumericAndUnitTokens(text) {
   const s = canonicalizeUnitsAndGlyphs(text).toLowerCase();
   const matches = s.match(
-    /\b\d+x\d+px\b|\b\d+:\d+\b|\b\d+(?:\.\d+)?(?:%|px|mm|cm|dpi|mb|gb|kb|s|m|h)\b|[$€£]\d+(?:\.\d+)?|\b\d+(?:\.\d+)?\b/g
+    /\b\d+(?:\.\d+)?x\d+(?:\.\d+)?(?:px|mm|cm|in)\b|\b\d+:\d+\b|\b\d+(?:\.\d+)?(?:%|px|mm|cm|in|dpi|mb|gb|kb|s|m|h)\b|[$€£]\d+(?:\.\d+)?|\b\d+(?:\.\d+)?\b/g
   );
   return (matches || []).sort();
+}
+
+function hasCrossPhysicalUnitDims(numOld, numNew) {
+  const unitSet = (arr) =>
+    new Set(
+      arr
+        .map((t) => {
+          const m = t.match(/x\d+(?:\.\d+)?(px|mm|cm|in)$/);
+          return m ? m[1] : null;
+        })
+        .filter(Boolean)
+    );
+  const uOld = unitSet(numOld);
+  const uNew = unitSet(numNew);
+  if (uOld.size === 0 || uNew.size === 0) return false;
+  const all = new Set([...uOld, ...uNew]);
+  return all.size > 1;
+}
+
+function hasExactDuplicateLineOnly(oldStr, newStr) {
+  const toLines = (s) =>
+    String(s ?? '')
+      .split(/\r?\n/)
+      .map((l) => normalizeText(l))
+      .filter(Boolean);
+  const a = toLines(oldStr);
+  const b = toLines(newStr);
+  if (a.length === b.length || a.length === 0 || b.length === 0) return false;
+  const sa = Array.from(new Set(a)).sort();
+  const sb = Array.from(new Set(b)).sort();
+  return sa.length === sb.length && sa.every((v, i) => v === sb[i]);
 }
 
 function snapAspectRatioClass(w, h, standardRatios = DEFAULT_RUBRIC.standardAspectRatios) {
@@ -364,6 +458,21 @@ export function classifyFieldDeterministic(field, oldText, newText, rubric = DEF
     }
   }
 
+  // 1b. mandatory_copy legal qualifier symbols (* † ‡ ® ™ ©): adding/removing always MATERIAL
+  if (field === 'mandatory_copy') {
+    const qOld = extractLegalQualifiers(oldStr);
+    const qNew = extractLegalQualifiers(newStr);
+    if (qOld !== qNew) {
+      return {
+        decided: true,
+        verdict: VERDICTS.MATERIAL,
+        field,
+        reason: `Legal/disclaimer qualifier symbol changed in mandatory_copy ([${qOld || 'none'}] -> [${qNew || 'none'}]).`,
+        confidence: 0.96,
+      };
+    }
+  }
+
   // 2. Whitespace / case / punctuation / glyph / unit canonical equivalence
   const normOld = normalizeText(oldStr);
   const normNew = normalizeText(newStr);
@@ -414,11 +523,31 @@ export function classifyFieldDeterministic(field, oldText, newText, rubric = DEF
     };
   }
 
+  // 5b. Exact duplicate line(s) in deliverables with identical unique set -> undecided (route to LLM)
+  if (field === 'deliverables' && hasExactDuplicateLineOnly(oldStr, newStr)) {
+    return {
+      decided: false,
+      candidate: null,
+      drift: tokenJaccardDrift(oldStr, newStr),
+      field,
+      reason: 'Deliverables list contains repeated identical line(s) with unchanged unique items; semantic review required.',
+    };
+  }
+
   // 6. Rubric structural rules for canonicalized numbers/units/dimensions/ratios/media
   if (field === 'deliverables' || field === 'format_specs' || field === 'mandatory_copy') {
     const numOld = extractNumericAndUnitTokens(oldStr);
     const numNew = extractNumericAndUnitTokens(newStr);
     if (JSON.stringify(numOld) !== JSON.stringify(numNew)) {
+      if (hasCrossPhysicalUnitDims(numOld, numNew)) {
+        return {
+          decided: false,
+          candidate: null,
+          drift: tokenJaccardDrift(oldStr, newStr),
+          field,
+          reason: `Cross-unit physical dimensions without shared DPI in ${field}; semantic review required.`,
+        };
+      }
       if (isSmallNumericShiftOnly(numOld, numNew, rubric)) {
         const pct = Math.round((rubric?.smallNumericDriftThreshold ?? 0.05) * 100);
         return {
