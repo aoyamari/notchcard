@@ -78,8 +78,8 @@ After Run 1, general improvements were added (unit/number/glyph canonicalization
 | `tests/cases.json` (24 adversarial cases) | Live Dev Det + LLM (`v2.9.0`) | **24 / 24** | 0 | 0 | 6 |
 | `tests/blind-cases.json` (30 cases, **post-fix, non-blind**) | Local Det-Only (`v2.10.0`, Step 3) | **16 / 30** | 0 | 14 | 0 |
 | `tests/blind-cases.json` (30 cases, **post-fix, non-blind**) | Live Dev Det + LLM (`v2.9.0`) | **30 / 30** (salami per-step `9/10`: `B28` 5/5, `B29` 4/5) | 0 | 0 | 19 |
-| `tests/test_resolvers.mjs` (`MC-62`) | Live Dev (`v2.9.0`) | All assertions passed (seed, reset + comment cleanup, human review, Break the Stamp, SQL cache replay = `0` LLM calls) | 0 | 0 | 2 |
-| `tests/e2e_backend.mjs` (`MC-63`) | Live Dev (`v2.9.0`) | All checks passed (rubric lock, 3+ edits, comment dedupe, 4 Rovo SQL actions) | 0 | 0 | 0 |
+| `tests/test_resolvers.mjs` (`MC-62`) | Live Dev (`v2.10.0`) | All assertions passed (seed, reset + comment cleanup, human review, Break the Stamp, glance lozenge REST `HTTP 200`, SQL cache replay = `0` LLM calls) | 0 | 0 | 0 (cached) |
+| `tests/e2e_backend.mjs` (`MC-63`) | Live Dev (`v2.10.0`) | All checks passed (rubric lock, 3+ edits, comment dedupe, 4 Rovo SQL actions) | 0 | 0 | 0 |
 
 ---
 
@@ -122,7 +122,7 @@ node tests/run_eval.mjs local
 
 ## Limitations & Next Steps
 
-- **Sidebar glance dynamic status**: Forge CLI 16.1.0 `manifest-schema.json` only supports `dynamicProperties` on `confluence:contentBylineItem` (not `jira:issueContext` or deprecated `jira:issueGlance`). Notchcard configures a `status` lozenge on `jira:issueContext` and updates it per issue via Jira's Set Issue Property REST API (`v2.10.0`, pending `forge login` token refresh for dev deploy).
+- **Sidebar glance dynamic status**: Forge CLI 16.1.0 `manifest-schema.json` only supports `dynamicProperties` on `confluence:contentBylineItem` (not `jira:issueContext` or deprecated `jira:issueGlance`). Notchcard configures a `status` lozenge on `jira:issueContext` and updates it per issue via Jira's Set Issue Property REST API (verified live `HTTP 200` on `MC-62` in `v2.10.0`).
 - **Runs on Atlassian eligibility**: The development `webtrigger` (`notchcard-eval-trigger`) is used only for automated evaluation; removing it before production deployment restores `Runs on Atlassian` eligibility.
 - **Borderline semantic nuance**: On single-word brand/tagline edits (e.g., `B29_step3`), `claude-haiku-5-5` can lean toward `MATERIAL` instead of `NEEDS_HUMAN_REVIEW`.
-- **Next steps**: Refresh Forge CLI auth and deploy `v2.10.0` to `development` for live verification of `syncIssueGlanceStatus` and the empty custom-attack placeholders, then remove the dev `webtrigger` for final Codegeist submission.
+- **Next steps**: Remove the dev `webtrigger` for production/Runs on Atlassian submission and record the Codegeist 2026 demo video on `MC-62` + Notchcard Console.

@@ -35,6 +35,13 @@
 
 - `README.md` bahasa Inggris ditulis sesuai struktur yang diminta: one-liner + problem, cara kerja (termasuk Rule C & salami kumulatif), daftar modul Atlassian, tabel contoh pertanyaan Rovo Agent per action, bagian **Evaluation yang jujur** (Run 1 FROZEN `22/30` sebagai skor blind sejati dari `BLIND.md`, penjelasan tegas bahwa hasil pasca-perbaikan bukan blind lagi, serta angka det-only lokal `v2.10.0` dari Langkah 3), cost/safety (`200/hari`, `10/hari`, cache berversi, anti prompt-injection), panduan install & demo, serta keterbatasan & langkah berikutnya.
 
-## 5. Aksi yang Dibutuhkan
+## 5. Live Verification (`v2.10.0` di `development`, pasca `forge login`)
 
-- Refresh kredensial Forge CLI (`forge login`) di sisi host, lalu jalankan `forge deploy -e development` untuk `v2.10.0` dan verifikasi live `test_resolvers.mjs` + `e2e_backend.mjs` + `cases.json`.
+- **Deploy**: `forge deploy -e development` sukses (`v2.10.0`, `forge lint`: `No issues found`, tidak diminta `forge install --upgrade`).
+- **`tests/test_resolvers.mjs` (`MC-62`, live dev `v2.10.0`)**: **`allAssertionsPassed: true`**, **`0` LLM call** (`replayLlmDelta: 0`, hit Forge SQL `classification_cache`), keputusan manusia `#84933` & `#84934`, salami 5 langkah `PASS` semua.
+- **`tests/e2e_backend.mjs` (`MC-63`, live dev `v2.10.0`)**: **`0` LLM call**, `rubricLock: RUBRIC_LOCKED`, seluruh 4 Rovo SQL actions sukses (`Brief v13`, `notches: 3`).
+- **Seed Demo & Konfirmasi REST Lozenge di `MC-62`**:
+  - Status seed: `"Demo seeded on MC-62: Brief v4, 1/3 round burned (2 left)."`
+  - Issue property REST (`PUT /rest/api/3/issue/MC-62/properties/com.atlassian.jira.issue:0bc26c5b-5262-4a50-8c98-d9bf7f34ac11:notchcard-issue-context:status`): **`HTTP 200` (`ok: true`)**, payload lozenge: **`label: "REVIEW"`**, `type: "moved"` (karena `MC-62` memiliki `NEEDS_HUMAN_REVIEW` aktif pada `format_specs`).
+- **Kuota LLM Harian (`llm_usage`, `2026-12-14`)**: terpakai pada verifikasi live Build 4 = **`0` call** (batas maks `5`); akumulasi hari ini **`156 / 200`**, **sisa `44` call**.
+- **`cases.json` live**: tidak dijalankan (sesuai instruksi hemat kuota).
