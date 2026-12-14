@@ -7,6 +7,15 @@ modules:
       render: native
       title: Notchcard Revision Tracker
       icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  jira:issueContext:
+    - key: notchcard-issue-context
+      resource: issue-context-ui
+      resolver:
+        function: main-resolver
+      render: native
+      title: Notchcard Rounds
+      label: Notchcard Revision Card
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
   jira:globalPage:
     - key: notchcard-global-page
       resource: global-page-ui
@@ -135,6 +144,8 @@ modules:
 resources:
   - key: issue-panel-ui
     path: src/frontend/issuePanel.jsx
+  - key: issue-context-ui
+    path: src/frontend/issueContext.jsx
   - key: global-page-ui
     path: src/frontend/globalPage.jsx
 permissions:
