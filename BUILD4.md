@@ -31,9 +31,9 @@
 - **Deploy `v2.10.0` & Tes Live (`test_resolvers.mjs`, `e2e_backend.mjs`, `cases.json` live)**: **belum dijalankan** karena token Forge CLI expired (`Error: Your API token is no longer valid`).
 - **Pemakaian LLM pada Build 4**: **`0` call** (di bawah batas maksimal `5`; kuota tersisa tetap `~45/200` berdasarkan catatan terakhir `155/200` di `BUILD3.md`).
 
-## 4. Dokumentasi
+## 4. Langkah 4 — Dokumentasi (`README.md` English)
 
-- `README.md` bahasa Inggris selesai ditulis dengan seluruh angka diambil langsung dari hasil tes/laporan (`GATE.md`, `BLIND.md`, `BUILD1–4.md`).
+- `README.md` bahasa Inggris ditulis sesuai struktur yang diminta: one-liner + problem, cara kerja (termasuk Rule C & salami kumulatif), daftar modul Atlassian, tabel contoh pertanyaan Rovo Agent per action, bagian **Evaluation yang jujur** (Run 1 FROZEN `22/30` sebagai skor blind sejati dari `BLIND.md`, penjelasan tegas bahwa hasil pasca-perbaikan bukan blind lagi, serta angka det-only lokal `v2.10.0` dari Langkah 3), cost/safety (`200/hari`, `10/hari`, cache berversi, anti prompt-injection), panduan install & demo, serta keterbatasan & langkah berikutnya.
 
 ## 5. Aksi yang Dibutuhkan
 
