@@ -1,6 +1,6 @@
 {
   "name": "notchcard",
-  "version": "1.0.0",
+  "version": "2.10.0",
   "private": true,
   "description": "Notchcard — Revision round tracker and materiality classifier for marketing teams and creative agencies on Atlassian Forge.",
   "scripts": {

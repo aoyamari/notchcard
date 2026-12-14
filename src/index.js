@@ -26,6 +26,7 @@ import {
   updateRubricSnapshot,
 } from './db/briefStore.js';
 import { deleteNotchcardComments, postNotchcardComment } from './jira/commentNotifier.js';
+import { syncIssueGlanceStatus } from './jira/glanceStatus.js';
 import {
   roundsLeftAction,
   whyDidRoundBurnAction,
@@ -154,6 +155,7 @@ async function executeSeedDemo({ issueKey = DEMO_DEFAULT_ISSUE, reset = false, p
   }
 
   const state = await getBriefState(sql, key);
+  const glanceSync = await syncIssueGlanceStatus(key, state);
   const llmUsageToday = await getLlmUsageToday(sql);
   const customAttackUsage = await getCustomAttackUsageToday(sql);
   const b = state?.brief;
@@ -169,6 +171,7 @@ async function executeSeedDemo({ issueKey = DEMO_DEFAULT_ISSUE, reset = false, p
     created: kickoff.created,
     alreadyExists: kickoff.alreadyExists,
     deletedComments,
+    glanceSync,
     sampleEdits,
     message,
     state,
@@ -182,11 +185,13 @@ async function executeResetDemo({ issueKey = DEMO_DEFAULT_ISSUE }) {
   const key = String(issueKey || DEMO_DEFAULT_ISSUE).trim();
   const res = await resetBriefDemo(sql, key);
   const deletedComments = await deleteNotchcardComments(key);
+  const glanceSync = await syncIssueGlanceStatus(key, null);
   const llmUsageToday = await getLlmUsageToday(sql);
   const customAttackUsage = await getCustomAttackUsageToday(sql);
   return {
     ...res,
     deletedComments,
+    glanceSync,
     message: `Reset ${key}: cleared Forge SQL records (${res.existed ? 'removed' : 'none'}) and deleted ${deletedComments.deletedCount} Notchcard Jira comment(s).`,
     llmUsageToday,
     customAttackUsage,
@@ -359,6 +364,7 @@ resolver.define('kickoffBrief', async ({ context, payload }) => {
     authoredBy,
   });
   const state = await getBriefState(sql, issueKey);
+  await syncIssueGlanceStatus(issueKey, state);
   const llmUsageToday = await getLlmUsageToday(sql);
   return { ok: true, ...res, state, llmUsageToday };
 });
@@ -377,6 +383,7 @@ resolver.define('saveBriefChanges', async ({ context, payload }) => {
     cache: sqlCache,
   });
   const state = await getBriefState(sql, issueKey);
+  await syncIssueGlanceStatus(issueKey, state);
   const llmUsageToday = await getLlmUsageToday(sql);
   return { ...res, state, llmUsageToday };
 });
@@ -393,6 +400,7 @@ resolver.define('resolveReview', async ({ context, payload }) => {
     notifyJira: postNotchcardComment,
   });
   const state = await getBriefState(sql, issueKey);
+  await syncIssueGlanceStatus(issueKey, state);
   const llmUsageToday = await getLlmUsageToday(sql);
   return { ...res, state, llmUsageToday };
 });
@@ -544,8 +552,10 @@ export async function evalHandler(req) {
         notifyJira,
         cache: sqlCache,
       });
+      const state = await getBriefState(sql, payload.issueKey);
+      const glanceSync = await syncIssueGlanceStatus(payload.issueKey, state);
       const usage = await getLlmUsageToday(sql);
-      return jsonResponse(200, { ...res, usageAfter: usage });
+      return jsonResponse(200, { ...res, glanceSync, usageAfter: usage });
     }
 
     if (op === 'resolve_review') {
@@ -557,7 +567,9 @@ export async function evalHandler(req) {
         resolvedBy: payload.resolvedBy || 'e2e-reviewer',
         notifyJira: payload.postComment ? postNotchcardComment : null,
       });
-      return jsonResponse(200, res);
+      const state = await getBriefState(sql, payload.issueKey);
+      const glanceSync = await syncIssueGlanceStatus(payload.issueKey, state);
+      return jsonResponse(200, { ...res, glanceSync });
     }
 
     if (op === 'get_brief') {

@@ -16,6 +16,11 @@ modules:
       title: Notchcard Rounds
       label: Notchcard Revision Card
       icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+      status:
+        type: lozenge
+        value:
+          label: Setup
+          type: default
   jira:globalPage:
     - key: notchcard-global-page
       resource: global-page-ui
