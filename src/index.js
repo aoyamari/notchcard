@@ -1,3 +1,4 @@
+import api, { route } from '@forge/api';
 import Resolver from '@forge/resolver';
 import sql from '@forge/sql';
 import {
@@ -26,7 +27,6 @@ import {
   updateRubricSnapshot,
 } from './db/briefStore.js';
 import { deleteNotchcardComments, postNotchcardComment } from './jira/commentNotifier.js';
-import { inspectIssueProperties, syncIssueGlanceStatus } from './jira/glanceStatus.js';
 import {
   roundsLeftAction,
   whyDidRoundBurnAction,
@@ -155,7 +155,6 @@ async function executeSeedDemo({ issueKey = DEMO_DEFAULT_ISSUE, reset = false, p
   }
 
   const state = await getBriefState(sql, key);
-  const glanceSync = await syncIssueGlanceStatus(key, state);
   const llmUsageToday = await getLlmUsageToday(sql);
   const customAttackUsage = await getCustomAttackUsageToday(sql);
   const b = state?.brief;
@@ -171,7 +170,6 @@ async function executeSeedDemo({ issueKey = DEMO_DEFAULT_ISSUE, reset = false, p
     created: kickoff.created,
     alreadyExists: kickoff.alreadyExists,
     deletedComments,
-    glanceSync,
     sampleEdits,
     message,
     state,
@@ -185,13 +183,11 @@ async function executeResetDemo({ issueKey = DEMO_DEFAULT_ISSUE }) {
   const key = String(issueKey || DEMO_DEFAULT_ISSUE).trim();
   const res = await resetBriefDemo(sql, key);
   const deletedComments = await deleteNotchcardComments(key);
-  const glanceSync = await syncIssueGlanceStatus(key, null);
   const llmUsageToday = await getLlmUsageToday(sql);
   const customAttackUsage = await getCustomAttackUsageToday(sql);
   return {
     ...res,
     deletedComments,
-    glanceSync,
     message: `Reset ${key}: cleared Forge SQL records (${res.existed ? 'removed' : 'none'}) and deleted ${deletedComments.deletedCount} Notchcard Jira comment(s).`,
     llmUsageToday,
     customAttackUsage,
@@ -364,7 +360,6 @@ resolver.define('kickoffBrief', async ({ context, payload }) => {
     authoredBy,
   });
   const state = await getBriefState(sql, issueKey);
-  await syncIssueGlanceStatus(issueKey, state);
   const llmUsageToday = await getLlmUsageToday(sql);
   return { ok: true, ...res, state, llmUsageToday };
 });
@@ -383,7 +378,6 @@ resolver.define('saveBriefChanges', async ({ context, payload }) => {
     cache: sqlCache,
   });
   const state = await getBriefState(sql, issueKey);
-  await syncIssueGlanceStatus(issueKey, state);
   const llmUsageToday = await getLlmUsageToday(sql);
   return { ...res, state, llmUsageToday };
 });
@@ -400,7 +394,6 @@ resolver.define('resolveReview', async ({ context, payload }) => {
     notifyJira: postNotchcardComment,
   });
   const state = await getBriefState(sql, issueKey);
-  await syncIssueGlanceStatus(issueKey, state);
   const llmUsageToday = await getLlmUsageToday(sql);
   return { ...res, state, llmUsageToday };
 });
@@ -411,6 +404,64 @@ resolver.define('breakTheStamp', async ({ payload }) => executeBreakTheStamp(pay
 resolver.define('runCustomAttack', async ({ payload }) => executeCustomAttack(payload || {}));
 
 export const handler = resolver.getDefinitions();
+
+/**
+ * Dynamic status handler for jira:issueContext (dynamicProperties.function).
+ * Reads live state from Forge SQL (0 LLM calls) and returns a Jira status lozenge.
+ */
+export async function issueContextStatus(payload) {
+  try {
+    await ensureMigrations();
+    let issueKey =
+      payload?.extension?.issue?.key ||
+      payload?.context?.extension?.issue?.key ||
+      payload?.issueKey ||
+      null;
+    const issueId = payload?.extension?.issue?.id || payload?.context?.extension?.issue?.id || null;
+
+    if (!issueKey && issueId) {
+      const res = await api
+        .asApp()
+        .requestJira(route`/rest/api/3/issue/${issueId}?fields=key`, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+        });
+      if (res.ok) {
+        const data = await res.json();
+        issueKey = data?.key || null;
+      }
+    }
+
+    if (!issueKey) {
+      return { status: { type: 'lozenge', value: { label: 'Rounds', type: 'default' } } };
+    }
+
+    const state = await getBriefState(sql, issueKey);
+    if (!state || !state.brief) {
+      return { status: { type: 'lozenge', value: { label: 'Rounds', type: 'default' } } };
+    }
+
+    if (state.pendingHumanReview) {
+      return { status: { type: 'lozenge', value: { label: 'REVIEW', type: 'moved' } } };
+    }
+
+    const included = Number(state.brief.included_rounds || 3);
+    const burned = Number(state.brief.burned_rounds || 0);
+    const remaining = Math.max(0, included - burned);
+
+    return {
+      status: {
+        type: 'lozenge',
+        value: {
+          label: `${remaining}/${included} left`,
+          type: remaining === 0 ? 'removed' : 'success',
+        },
+      },
+    };
+  } catch (_err) {
+    return { status: { type: 'lozenge', value: { label: 'Rounds', type: 'default' } } };
+  }
+}
 
 export async function materialityCheckAction(payload) {
   await ensureMigrations();
@@ -552,10 +603,8 @@ export async function evalHandler(req) {
         notifyJira,
         cache: sqlCache,
       });
-      const state = await getBriefState(sql, payload.issueKey);
-      const glanceSync = await syncIssueGlanceStatus(payload.issueKey, state);
       const usage = await getLlmUsageToday(sql);
-      return jsonResponse(200, { ...res, glanceSync, usageAfter: usage });
+      return jsonResponse(200, { ...res, usageAfter: usage });
     }
 
     if (op === 'resolve_review') {
@@ -567,9 +616,7 @@ export async function evalHandler(req) {
         resolvedBy: payload.resolvedBy || 'e2e-reviewer',
         notifyJira: payload.postComment ? postNotchcardComment : null,
       });
-      const state = await getBriefState(sql, payload.issueKey);
-      const glanceSync = await syncIssueGlanceStatus(payload.issueKey, state);
-      return jsonResponse(200, { ...res, glanceSync });
+      return jsonResponse(200, res);
     }
 
     if (op === 'get_brief') {
@@ -579,8 +626,10 @@ export async function evalHandler(req) {
       return jsonResponse(200, { ok: Boolean(state), state, usage });
     }
 
-    if (op === 'list_issue_props') {
-      const res = await inspectIssueProperties(payload.issueKey || DEMO_DEFAULT_ISSUE, payload.propertyKey);
+    if (op === 'test_context_status') {
+      const res = await issueContextStatus({
+        extension: { issue: { key: payload.issueKey || DEMO_DEFAULT_ISSUE } },
+      });
       return jsonResponse(200, { ok: true, ...res });
     }
 

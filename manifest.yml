@@ -16,6 +16,8 @@ modules:
       title: Notchcard Rounds
       label: Notchcard Revision Card
       icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+      dynamicProperties:
+        function: issue-context-status-fn
       status:
         type: lozenge
         value:
@@ -136,6 +138,8 @@ modules:
   function:
     - key: main-resolver
       handler: index.handler
+    - key: issue-context-status-fn
+      handler: index.issueContextStatus
     - key: rovo-materiality-fn
       handler: index.materialityCheckAction
     - key: rovo-rounds-left-fn

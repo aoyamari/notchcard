@@ -31,7 +31,7 @@ External creative agency contracts typically include a fixed number of revision 
 | Module | Key | Role |
 | :--- | :--- | :--- |
 | `jira:issuePanel` | `notchcard-issue-panel` | UI Kit 2 (`render: native`) punch card, 6-field brief editor, `NEEDS_HUMAN_REVIEW` accept/confirm banner, burned-notch log, and per-version field diffs |
-| `jira:issueContext` | `notchcard-issue-context` | UI Kit 2 sidebar panel (`Notchcard Rounds`) with a neutral `"Rounds"` lozenge; expanding shows live remaining rounds, punch-card slots, and pending `REVIEW` status |
+| `jira:issueContext` | `notchcard-issue-context` | UI Kit 2 sidebar glance (`Notchcard Rounds`) using `dynamicProperties` backed by Forge SQL (`REVIEW`, `X/3 left`, or static fallback `Rounds`) |
 | `jira:globalPage` | `notchcard-global-page` | UI Kit 2 Console with idempotent `Seed Demo` / `Re-seed` / `Reset Demo`, `Break the Stamp` attack suite, and `Try Your Own Attack` sandbox |
 | `sql` | `notchcard-sql` | Forge SQL (MySQL) with 9 flat tables (`briefs`, `brief_versions`, `change_sets`, `classifications`, `notches`, `rubric_snapshots`, `llm_usage`, `classification_cache`, `custom_attack_usage`) |
 | `llm` | `notchcard-llm` | `@forge/llm` using `claude-haiku-5-5` only |
@@ -122,7 +122,7 @@ node tests/run_eval.mjs local
 
 ## Limitations & Next Steps
 
-- **Sidebar glance dynamic status**: Jira's issue-context status lozenge can only be set statically in Forge manifests (dynamic per-issue status via issue properties is a Connect mechanism), so Notchcard shows a static `"Rounds"` label on `jira:issueContext` and renders live remaining rounds and pending `REVIEW` status inside the panel.
+- **Sidebar glance dynamic status**: `jira:issueContext` uses `dynamicProperties.function` (`issue-context-status-fn`, reading directly from Forge SQL with `0` LLM calls) to display a live lozenge (`REVIEW`, `X/3 left`, or fallback `Rounds`) without opening the panel.
 - **Runs on Atlassian eligibility**: The development `webtrigger` (`notchcard-eval-trigger`) is used only for automated evaluation; removing it before production deployment restores `Runs on Atlassian` eligibility.
 - **Borderline semantic nuance**: On single-word brand/tagline edits (e.g., `B29_step3`), `claude-haiku-5-5` can lean toward `MATERIAL` instead of `NEEDS_HUMAN_REVIEW`.
 - **Next steps**: Remove the dev `webtrigger` for production/Runs on Atlassian submission and record the Codegeist 2026 demo video on `MC-62` + Notchcard Console.
