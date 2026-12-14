@@ -1,30 +1,285 @@
 import React, { useEffect, useState } from 'react';
-import ForgeReconciler, { Badge, Box, Heading, Inline, Stack, Text } from '@forge/react';
+import ForgeReconciler, {
+  Badge,
+  Box,
+  Button,
+  Heading,
+  Inline,
+  Label,
+  Lozenge,
+  SectionMessage,
+  Stack,
+  Text,
+  TextArea,
+  Textfield,
+} from '@forge/react';
 import { invoke } from '@forge/bridge';
 
+const FIELD_META = [
+  { key: 'objective', label: 'Campaign Objective', multiline: true },
+  { key: 'audience', label: 'Target Audience', multiline: true },
+  { key: 'deliverables', label: 'Deliverables', multiline: true },
+  { key: 'format_specs', label: 'Format & Technical Specs', multiline: false },
+  { key: 'mandatory_copy', label: 'Mandatory Copy & Legal', multiline: true },
+  { key: 'deadline', label: 'Delivery Deadline', multiline: false },
+];
+
+const EMPTY_FIELDS = {
+  objective: '',
+  audience: '',
+  deliverables: '',
+  format_specs: '',
+  mandatory_copy: '',
+  deadline: '',
+};
+
 const IssuePanelApp = () => {
-  const [card, setCard] = useState(null);
+  const [data, setData] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState(null);
+  const [campaignName, setCampaignName] = useState('Q4 Brand Campaign');
+  const [agencyName, setAgencyName] = useState('Studio North Creative');
+  const [includedRounds, setIncludedRounds] = useState('3');
+  const [fields, setFields] = useState(EMPTY_FIELDS);
+
+  const syncFieldsFromState = (res) => {
+    setData(res);
+    const latest = res?.state?.versions?.[0];
+    if (latest) {
+      setFields({
+        objective: latest.objective || '',
+        audience: latest.audience || '',
+        deliverables: latest.deliverables || '',
+        format_specs: latest.format_specs || '',
+        mandatory_copy: latest.mandatory_copy || '',
+        deadline: latest.deadline || '',
+      });
+    }
+  };
 
   useEffect(() => {
-    invoke('getIssueCard').then(setCard);
+    invoke('getIssueCard').then(syncFieldsFromState);
   }, []);
 
-  if (!card) {
-    return <Text>Loading Notchcard revision status...</Text>;
+  if (!data) {
+    return <Text>Loading Notchcard revision card...</Text>;
   }
 
-  const remaining = Math.max(0, card.includedRounds - card.burnedRounds);
+  const handleFieldChange = (key, val) => {
+    setFields((prev) => ({ ...prev, [key]: val }));
+  };
+
+  const handleKickoff = async () => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await invoke('kickoffBrief', {
+        issueKey: data.issueKey,
+        campaignName,
+        agencyName,
+        includedRounds: Number(includedRounds) || 3,
+        fields,
+      });
+      syncFieldsFromState({ ...data, initialized: true, state: res.state, llmUsageToday: res.llmUsageToday });
+      setFeedback({ appearance: 'confirmation', title: 'Kickoff Locked', text: 'Brief v1 saved and rubric snapshot locked read-only.' });
+    } catch (err) {
+      setFeedback({ appearance: 'error', title: 'Kickoff Failed', text: String(err.message || err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveChanges = async () => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await invoke('saveBriefChanges', {
+        issueKey: data.issueKey,
+        updatedFields: fields,
+      });
+      syncFieldsFromState({ ...data, state: res.state, llmUsageToday: res.llmUsageToday });
+      if (res.noChange) {
+        setFeedback({ appearance: 'information', title: 'No Changes', text: 'All 6 brief fields match the current version.' });
+      } else {
+        setFeedback({
+          appearance: res.verdict === 'MATERIAL' ? 'warning' : res.verdict === 'NEEDS_HUMAN_REVIEW' ? 'warning' : 'confirmation',
+          title: `Classified: ${res.verdict}${res.roundBurned ? ` (Round R${res.roundBurned} Burned)` : ''}`,
+          text: `${res.reason} | LLM called: ${res.llmCalled ? 'Yes' : 'No'}`,
+        });
+      }
+    } catch (err) {
+      setFeedback({ appearance: 'error', title: 'Save Failed', text: String(err.message || err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResolveReview = async (decision) => {
+    const pending = data?.state?.pendingHumanReview;
+    if (!pending) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await invoke('resolveReview', {
+        issueKey: data.issueKey,
+        changeSetId: pending.changeSetId,
+        decision,
+      });
+      syncFieldsFromState({ ...data, state: res.state, llmUsageToday: res.llmUsageToday });
+      setFeedback({
+        appearance: decision === 'MATERIAL' ? 'warning' : 'confirmation',
+        title: decision === 'MATERIAL' ? `Confirmed MATERIAL${res.roundBurned ? ` (R${res.roundBurned} Burned)` : ''}` : 'Accepted as COSMETIC',
+        text: `${res.reason}${res.notification?.commentId ? ` (Jira comment #${res.notification.commentId})` : ''}`,
+      });
+    } catch (err) {
+      setFeedback({ appearance: 'error', title: 'Resolution Failed', text: String(err.message || err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!data.initialized || !data.state?.brief) {
+    return (
+      <Box padding="space.150">
+        <Stack space="space.150">
+          <Heading as="h3">Notchcard Kickoff — {data.issueKey}</Heading>
+          <Text>Lock the kickoff rubric and version 1 of the campaign brief to start tracking agency revision rounds.</Text>
+          <Stack space="space.100">
+            <Label labelFor="nc-camp">Campaign Name</Label>
+            <Textfield id="nc-camp" value={campaignName} onChange={(e) => setCampaignName(e.target.value)} />
+            <Label labelFor="nc-agency">Agency Name</Label>
+            <Textfield id="nc-agency" value={agencyName} onChange={(e) => setAgencyName(e.target.value)} />
+            <Label labelFor="nc-rounds">Included Revision Rounds</Label>
+            <Textfield id="nc-rounds" value={includedRounds} onChange={(e) => setIncludedRounds(e.target.value)} />
+            {FIELD_META.map((f) => (
+              <Stack key={f.key} space="space.050">
+                <Label labelFor={`k-${f.key}`}>{f.label}</Label>
+                {f.multiline ? (
+                  <TextArea id={`k-${f.key}`} value={fields[f.key]} onChange={(e) => handleFieldChange(f.key, e.target.value)} />
+                ) : (
+                  <Textfield id={`k-${f.key}`} value={fields[f.key]} onChange={(e) => handleFieldChange(f.key, e.target.value)} />
+                )}
+              </Stack>
+            ))}
+          </Stack>
+          <Button appearance="primary" isDisabled={busy} onClick={handleKickoff}>
+            Lock Rubric &amp; Start Kickoff
+          </Button>
+          {feedback && (
+            <SectionMessage title={feedback.title} appearance={feedback.appearance}>
+              <Text>{feedback.text}</Text>
+            </SectionMessage>
+          )}
+        </Stack>
+      </Box>
+    );
+  }
+
+  const brief = data.state.brief;
+  const rubric = data.state.rubricSnapshot;
+  const included = Number(brief.included_rounds);
+  const burned = Number(brief.burned_rounds);
+  const remaining = Math.max(0, included - burned);
+  const notches = data.state.notches || [];
+  const versions = data.state.versions || [];
+  const pending = data.state.pendingHumanReview;
+
+  const punchSlots = [];
+  for (let i = 1; i <= included; i++) {
+    const isBurned = i <= burned;
+    punchSlots.push(
+      <Lozenge key={`r-${i}`} appearance={isBurned ? 'removed' : 'success'}>
+        {isBurned ? `● R${i} BURNED` : `○ R${i} OPEN`}
+      </Lozenge>
+    );
+  }
 
   return (
     <Box padding="space.150">
-      <Stack space="space.100">
-        <Heading as="h3">Notchcard Revision Card</Heading>
-        <Inline space="space.100">
-          <Badge appearance="primary">{`Rounds left: ${remaining} / ${card.includedRounds}`}</Badge>
-          <Badge appearance="default">{`Brief v${card.currentBriefVersion}`}</Badge>
-          <Badge appearance="added">{`Rubric v${card.rubricVersion} (Locked)`}</Badge>
-        </Inline>
-        <Text>{`Issue: ${card.issueKey} | Daily LLM usage: ${card.llmUsageToday.count}/${card.llmUsageToday.cap}`}</Text>
+      <Stack space="space.200">
+        <Stack space="space.100">
+          <Heading as="h3">{`Notchcard — ${brief.campaign_name} (${brief.agency_name})`}</Heading>
+          <Inline space="space.100">
+            {punchSlots}
+          </Inline>
+          <Inline space="space.100">
+            <Badge appearance={remaining === 0 ? 'removed' : 'primary'}>{`Rounds left: ${remaining} / ${included}`}</Badge>
+            <Badge appearance="default">{`Brief v${brief.current_brief_version}`}</Badge>
+            <Lozenge appearance="inprogress">{`Rubric v${rubric?.rubric_version || '1.0.0'} (LOCKED)`}</Lozenge>
+          </Inline>
+          <Text>{`Issue: ${data.issueKey} | Baseline: Brief v${brief.baseline_brief_version} | Daily LLM quota remaining: ${Math.max(0, data.llmUsageToday.cap - data.llmUsageToday.count)} / ${data.llmUsageToday.cap}`}</Text>
+        </Stack>
+
+        {pending && (
+          <SectionMessage title={`Human Review Needed (Brief v${pending.fromVersion} -> v${pending.toVersion})`} appearance="warning">
+            <Stack space="space.100">
+              <Text>{`Field: ${pending.field} — ${pending.reason}`}</Text>
+              {(pending.diffs || []).map((d) => (
+                <Text key={d.field}>{`${d.field}: "${d.oldText}" -> "${d.newText}"`}</Text>
+              ))}
+              <Inline space="space.100">
+                <Button appearance="subtle" isDisabled={busy} onClick={() => handleResolveReview('COSMETIC')}>
+                  Accept as cosmetic
+                </Button>
+                <Button appearance="warning" isDisabled={busy} onClick={() => handleResolveReview('MATERIAL')}>
+                  Confirm material
+                </Button>
+              </Inline>
+            </Stack>
+          </SectionMessage>
+        )}
+
+        {feedback && (
+          <SectionMessage title={feedback.title} appearance={feedback.appearance}>
+            <Text>{feedback.text}</Text>
+          </SectionMessage>
+        )}
+
+        <Stack space="space.100">
+          <Heading as="h4">Campaign Brief Editor (6 Versioned Fields)</Heading>
+          {FIELD_META.map((f) => (
+            <Stack key={f.key} space="space.050">
+              <Label labelFor={`ed-${f.key}`}>{f.label}</Label>
+              {f.multiline ? (
+                <TextArea id={`ed-${f.key}`} value={fields[f.key]} onChange={(e) => handleFieldChange(f.key, e.target.value)} />
+              ) : (
+                <Textfield id={`ed-${f.key}`} value={fields[f.key]} onChange={(e) => handleFieldChange(f.key, e.target.value)} />
+              )}
+            </Stack>
+          ))}
+          <Button appearance="primary" isDisabled={busy} onClick={handleSaveChanges}>
+            Save &amp; Classify Change-Set
+          </Button>
+        </Stack>
+
+        <Stack space="space.100">
+          <Heading as="h4">{`Burned Notches (${notches.length})`}</Heading>
+          {notches.length === 0 ? (
+            <Text>No revision rounds burned yet.</Text>
+          ) : (
+            notches.map((n) => (
+              <Box key={n.id} padding="space.100">
+                <Stack space="space.050">
+                  <Inline space="space.100">
+                    <Lozenge appearance="removed">{`R${n.round_number} BURNED`}</Lozenge>
+                    <Text>{`Brief v${n.from_version} -> v${n.to_version}`}</Text>
+                  </Inline>
+                  <Text>{`Reason: ${n.reason}`}</Text>
+                  {(n.diffs || []).map((d) => (
+                    <Text key={`${n.id}-${d.field}`}>{`• ${d.field}: "${d.oldText}" -> "${d.newText}"`}</Text>
+                  ))}
+                </Stack>
+              </Box>
+            ))
+          )}
+        </Stack>
+
+        <Stack space="space.050">
+          <Heading as="h4">{`Brief Version History (${versions.length})`}</Heading>
+          {versions.slice(0, 5).map((v) => (
+            <Text key={v.id}>{`v${v.brief_version} — ${v.created_at} by ${v.authored_by || 'user'} | deadline: ${v.deadline || '-'}`}</Text>
+          ))}
+        </Stack>
       </Stack>
     </Box>
   );
