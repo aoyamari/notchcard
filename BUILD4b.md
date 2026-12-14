@@ -27,11 +27,11 @@
 
 ---
 
-## 2. Akar Masalah & Bukti Dokumentasi / Schema
+## 2. Akar Masalah & Bukti Schema / REST
 
-1. **Format property `com.atlassian.jira.issue:<addonKey>:<moduleKey>:status` adalah mekanisme Connect**, bukan Forge. Jira REST API tetap mengembalikan `HTTP 200` untuk key property apa pun dan menyimpannya, tetapi UI Jira tidak membacanya untuk modul Forge `jira:issueContext` (terlihat dari key resmi Forge di `MC-62` yang memakai format `ari:cloud:ecosystem::extension/...`).
-2. **Schema Forge CLI `16.1.0` (`manifest-schema.json`)**: properti `dynamicProperties` hanya ada pada `confluence:contentBylineItem` (2 kemunculan), **tidak ada** pada `jira:issueContext` maupun `jira:issueGlance` (*deprecated*).
-3. **Atlassian Issue Tracker `FRGE-1948`**: mengonfirmasi status dinamis (`dynamicProperties`/lozenge) pada `jira:issueContext` Forge tidak berjalan/tidak didukung di UI Jira.
+1. **Format property `com.atlassian.jira.issue:<appId>:<moduleKey>:status` tersimpan tapi tidak mengubah UI Jira**: Jira REST API mengembalikan `HTTP 200` dan menyimpan payload-nya, tetapi UI Jira tetap menampilkan label statis manifest untuk modul Forge `jira:issueContext` (terlihat di `MC-62` bahwa property resmi modul Forge memakai format ARI penuh `ari:cloud:ecosystem::extension/...`).
+2. **Schema Forge CLI `16.1.0` (`manifest-schema.json`)**: properti `dynamicProperties` hanya ada pada `confluence:contentBylineItem` (2 kemunculan), **tidak ada** pada `jira:issueContext` maupun `jira:issueGlance`.
+3. **Koreksi fakta `FRGE-1948`**: verifikasi langsung ke `https://ecosystem.atlassian.net/rest/api/2/issue/FRGE-1948` menunjukkan `FRGE-1948` (*"Issue context static and dynamic status property do not show"*) sudah berstatus **`Closed` / `Fixed`**, sehingga klaim sebelumnya yang mengutip `FRGE-1948` sebagai blocker aktif dihapus dan hanya menyisakan bukti langsung dari `manifest-schema.json` + REST `MC-62`.
 
 ---
 
@@ -39,4 +39,4 @@
 
 - `manifest.yml`: mengganti label statis yang menyesatkan `"Setup"` (`default`) pada `jira:issueContext` (`notchcard-issue-context`) menjadi label statis netral **`"Rounds"`** (`type: inprogress`). Saat panel dibuka, `issueContext.jsx` menampilkan status live (`"Notchcard: 2/3 rounds left"`, punch-card lozenge, dan banner `REVIEW`).
 - `src/jira/glanceStatus.js`: menghentikan `PUT` property Connect yang tidak dipakai UI Jira (menjadi no-op terdokumentasi) dan menambahkan `inspectIssueProperties` untuk diagnostik REST.
-- `README.md`: disesuaikan agar jujur menjelaskan label statis `"Rounds"` + alasan keterbatasan Forge `FRGE-1948`.
+- `README.md`: disesuaikan agar jujur menjelaskan label statis `"Rounds"` berdasarkan bukti langsung `manifest-schema.json` dan REST `MC-62` (tanpa klaim `FRGE-1948` yang sudah `Closed/Fixed`).

@@ -34,8 +34,9 @@ export async function inspectIssueProperties(issueKey, propertyKey = LEGACY_STAT
 }
 
 /**
- * Note: Forge CLI 16.1.0 jira:issueContext does not support dynamicProperties or Connect-style
- * issue property status overrides (FRGE-1948). Sidebar status uses a neutral static lozenge ("Rounds").
+ * Note: Forge CLI 16.1.0 manifest-schema.json has no dynamicProperties on jira:issueContext,
+ * and Connect-style issue property overrides did not update the collapsed lozenge in Jira UI.
+ * Sidebar status uses a neutral static lozenge ("Rounds").
  */
 export async function syncIssueGlanceStatus(_issueKey, _state) {
   return {

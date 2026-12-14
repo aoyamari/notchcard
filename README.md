@@ -122,7 +122,7 @@ node tests/run_eval.mjs local
 
 ## Limitations & Next Steps
 
-- **Sidebar glance dynamic status**: Forge CLI 16.1.0 `manifest-schema.json` only supports `dynamicProperties` on `confluence:contentBylineItem` (not `jira:issueContext` or deprecated `jira:issueGlance`), and Connect-style `com.atlassian.jira.issue:<appKey>:<moduleKey>:status` issue properties are ignored by Jira UI for Forge `jira:issueContext` (tracked under Atlassian `FRGE-1948`). Notchcard uses a neutral static `"Rounds"` lozenge on `jira:issueContext` and renders live remaining rounds and pending `REVIEW` alerts inside the context and issue panels.
+- **Sidebar glance dynamic status**: In Forge CLI `16.1.0` (`manifest-schema.json`), `dynamicProperties` is only defined on `confluence:contentBylineItem` (not `jira:issueContext`), and `PUT /rest/api/3/issue/MC-62/properties/com.atlassian.jira.issue:<appId>:<moduleKey>:status` stored the property (`HTTP 200`) without updating the collapsed `jira:issueContext` lozenge in Jira UI. Notchcard therefore uses a neutral static `"Rounds"` lozenge on `jira:issueContext` and renders live remaining rounds and pending `REVIEW` alerts inside the context and issue panels.
 - **Runs on Atlassian eligibility**: The development `webtrigger` (`notchcard-eval-trigger`) is used only for automated evaluation; removing it before production deployment restores `Runs on Atlassian` eligibility.
 - **Borderline semantic nuance**: On single-word brand/tagline edits (e.g., `B29_step3`), `claude-haiku-5-5` can lean toward `MATERIAL` instead of `NEEDS_HUMAN_REVIEW`.
 - **Next steps**: Remove the dev `webtrigger` for production/Runs on Atlassian submission and record the Codegeist 2026 demo video on `MC-62` + Notchcard Console.
