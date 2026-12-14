@@ -26,7 +26,7 @@ import {
   updateRubricSnapshot,
 } from './db/briefStore.js';
 import { deleteNotchcardComments, postNotchcardComment } from './jira/commentNotifier.js';
-import { syncIssueGlanceStatus } from './jira/glanceStatus.js';
+import { inspectIssueProperties, syncIssueGlanceStatus } from './jira/glanceStatus.js';
 import {
   roundsLeftAction,
   whyDidRoundBurnAction,
@@ -577,6 +577,11 @@ export async function evalHandler(req) {
       const state = await getBriefState(sql, payload.issueKey);
       const usage = await getLlmUsageToday(sql);
       return jsonResponse(200, { ok: Boolean(state), state, usage });
+    }
+
+    if (op === 'list_issue_props') {
+      const res = await inspectIssueProperties(payload.issueKey || DEMO_DEFAULT_ISSUE, payload.propertyKey);
+      return jsonResponse(200, { ok: true, ...res });
     }
 
     if (op === 'rovo_action') {

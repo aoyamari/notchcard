@@ -19,8 +19,8 @@ modules:
       status:
         type: lozenge
         value:
-          label: Setup
-          type: default
+          label: Rounds
+          type: inprogress
   jira:globalPage:
     - key: notchcard-global-page
       resource: global-page-ui
