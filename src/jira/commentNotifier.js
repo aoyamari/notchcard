@@ -140,3 +140,37 @@ export async function postNotchcardComment(params) {
   const parsed = JSON.parse(text);
   return { posted: true, deduped: false, commentId: String(parsed.id) };
 }
+
+/**
+ * Deletes all Notchcard-authored comments (tagged with `Notchcard-Key:`) on a Jira issue.
+ * Called during Reset Demo so stale comments never drift out of sync with Forge SQL state.
+ */
+export async function deleteNotchcardComments(issueKey) {
+  if (!issueKey) return { deletedCount: 0, deletedIds: [] };
+  const res = await api
+    .asApp()
+    .requestJira(route`/rest/api/3/issue/${issueKey}/comment?maxResults=100`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    });
+  if (!res.ok) {
+    return { deletedCount: 0, deletedIds: [], error: `GET comments HTTP ${res.status}` };
+  }
+  const data = await res.json();
+  const comments = data?.comments || [];
+  const deletedIds = [];
+  for (const c of comments) {
+    const raw = JSON.stringify(c.body || '');
+    if (raw.includes('Notchcard-Key:')) {
+      const del = await api
+        .asApp()
+        .requestJira(route`/rest/api/3/issue/${issueKey}/comment/${c.id}`, {
+          method: 'DELETE',
+        });
+      if (del.ok || del.status === 204) {
+        deletedIds.push(String(c.id));
+      }
+    }
+  }
+  return { deletedCount: deletedIds.length, deletedIds };
+}
