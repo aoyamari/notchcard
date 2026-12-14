@@ -1,6 +1,9 @@
 import crypto from 'node:crypto';
 import { DEFAULT_RUBRIC } from './rubric.js';
 
+export const CLASSIFIER_VERSION = '2.8.0';
+export const PROMPT_VERSION = '2.0.0';
+
 export const VERDICTS = Object.freeze({
   COSMETIC: 'COSMETIC',
   MATERIAL: 'MATERIAL',
@@ -243,10 +246,21 @@ function isReorderedListEqual(oldStr, newStr) {
       .filter(Boolean);
   const a = splitItems(oldStr);
   const b = splitItems(newStr);
-  if (a.length < 2 || a.length !== b.length) return false;
-  const sa = [...a].sort();
-  const sb = [...b].sort();
-  return sa.every((v, i) => v === sb[i]);
+  if (a.length >= 2 && a.length === b.length) {
+    const sa = [...a].sort();
+    const sb = [...b].sort();
+    if (sa.every((v, i) => v === sb[i])) return true;
+  }
+  // Exact token multiset equality when no directional prepositions or numbers are present
+  const directional = new Set(['from', 'to', 'before', 'after', 'until', 'between', 'dari', 'ke', 'sebelum', 'sesudah']);
+  const ta = tokenize(oldStr);
+  const tb = tokenize(newStr);
+  if (ta.length >= 2 && ta.length === tb.length && !ta.some((t) => directional.has(t) || /\d/.test(t))) {
+    const sta = [...ta].sort();
+    const stb = [...tb].sort();
+    if (sta.every((v, i) => v === stb[i])) return true;
+  }
+  return false;
 }
 
 function detectPolarityFlip(oldToks, newToks) {
@@ -278,10 +292,17 @@ export function tokenJaccardDrift(oldText, newText) {
   return union === 0 ? 0 : 1 - inter / union;
 }
 
-export function computeDiffHash(rubricVersion, field, oldText, newText) {
+export function computeDiffHash(
+  rubricVersion,
+  field,
+  oldText,
+  newText,
+  classifierVersion = CLASSIFIER_VERSION,
+  promptVersion = PROMPT_VERSION
+) {
   return crypto
     .createHash('sha256')
-    .update(`${rubricVersion}|${field}|${oldText ?? ''}|${newText ?? ''}`)
+    .update(`${classifierVersion}|${promptVersion}|${rubricVersion}|${field}|${oldText ?? ''}|${newText ?? ''}`)
     .digest('hex');
 }
 
