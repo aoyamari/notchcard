@@ -1,2 +1,9 @@
 node_modules/
+.env
+.env.*
+*.log
+.forge/
+.forge-*
+forge-logs*
 tests/*_results.json
+tests/det_*.json
