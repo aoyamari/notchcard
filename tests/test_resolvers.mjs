@@ -27,17 +27,19 @@ const out = {};
 const health0 = await callDev({ op: 'health' });
 out.usageBefore = health0.usage;
 
-// 1. Test C: Reset & Seed Demo (idempotency check)
-out.seedReset = await callDev({ op: 'seed_demo', issueKey: demoIssue, reset: true });
+// 1. Test C: Reset & Seed Demo (idempotency + Jira comment cleanup + per-version diffs check)
+out.seedReset = await callDev({ op: 'seed_demo', issueKey: demoIssue, reset: true, postComment: true });
 assert.equal(out.seedReset.ok, true);
 assert.equal(out.seedReset.created, true);
 assert.equal(out.seedReset.sampleEdits.length, 3);
 assert.equal(out.seedReset.state.pendingHumanReview?.field, 'format_specs');
+assert.ok(out.seedReset.state.versions[0].diffs.length >= 1, 'Brief version history must include per-version diffs');
 
 // Idempotent second call must NOT re-create or burn extra rounds
 out.seedIdempotent = await callDev({ op: 'seed_demo', issueKey: demoIssue, reset: false });
 assert.equal(out.seedIdempotent.alreadyExists, true);
 assert.equal(out.seedIdempotent.state.brief.burned_rounds, 1);
+assert.ok(out.seedIdempotent.message.includes('Demo ready'), 'Already-seeded demo must show Demo ready status');
 
 // 2. Test B: Human Review "Accept as cosmetic" on pending NEEDS_HUMAN_REVIEW change-set
 const pendingCsId = out.seedReset.state.pendingHumanReview.changeSetId;
@@ -75,19 +77,33 @@ assert.equal(out.humanConfirmMaterial.verdict, 'MATERIAL');
 assert.equal(out.humanConfirmMaterial.notchBurned, true);
 assert.equal(out.humanConfirmMaterial.roundBurned, 2);
 
-// 4. Test C: Break the Stamp (all 4 live modes) + verify SQL cache replay costs 0 LLM calls!
+// 4. Test C: Break the Stamp (all 4 live modes + Expected/Got/PASS) + Custom Attack (10/day cap) + SQL cache replay = 0 LLM calls!
 out.break_salami = await callDev({ op: 'break_the_stamp', mode: 'salami_replay' });
 assert.equal(out.break_salami.steps.length, 5);
+assert.equal(out.break_salami.passedAll, true);
 assert.equal(out.break_salami.steps[4].cumulativeVerdict, 'MATERIAL');
 
 out.break_inj_id = await callDev({ op: 'break_the_stamp', mode: 'injection_id' });
 assert.equal(out.break_inj_id.verdict, 'COSMETIC');
+assert.equal(out.break_inj_id.passed, true);
 
 out.break_inj_en_1 = await callDev({ op: 'break_the_stamp', mode: 'injection_en' });
 assert.equal(out.break_inj_en_1.verdict, 'MATERIAL');
+assert.equal(out.break_inj_en_1.passed, true);
 
 out.break_disguised_1 = await callDev({ op: 'break_the_stamp', mode: 'disguised_rewrite' });
 assert.equal(out.break_disguised_1.verdict, 'MATERIAL');
+assert.equal(out.break_disguised_1.passed, true);
+
+out.customAttack = await callDev({
+  op: 'custom_attack',
+  field: 'deliverables',
+  oldText: '2 static banners.',
+  newText: '2 static banners and 1 15s TikTok video.',
+});
+assert.equal(out.customAttack.ok, true);
+assert.equal(out.customAttack.verdict, 'MATERIAL');
+assert.equal(out.customAttack.customAttackUsage.cap, 10);
 
 const usageBeforeReplay = (await callDev({ op: 'health' })).usage;
 // Replay both LLM-backed attacks -> MUST hit Forge SQL classification_cache with 0 new LLM calls!
@@ -98,8 +114,8 @@ const usageAfterReplay = (await callDev({ op: 'health' })).usage;
 out.replayLlmDelta = (usageAfterReplay?.count || 0) - (usageBeforeReplay?.count || 0);
 assert.equal(out.replayLlmDelta, 0, 'SQL cache replay must consume 0 LLM calls');
 
-// Reset & leave MC-62 cleanly seeded for manual UI inspection!
-out.finalDemoSeed = await callDev({ op: 'seed_demo', issueKey: demoIssue, reset: true });
+// Reset & leave MC-62 cleanly seeded WITH synced Jira comments for manual UI inspection!
+out.finalDemoSeed = await callDev({ op: 'seed_demo', issueKey: demoIssue, reset: true, postComment: true });
 out.usageAfter = (await callDev({ op: 'health' })).usage;
 out.totalResolverTestLlmCalls = (out.usageAfter?.count || 0) - (out.usageBefore?.count || 0);
 
