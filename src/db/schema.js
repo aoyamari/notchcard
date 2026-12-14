@@ -114,6 +114,18 @@ export const MIGRATIONS = [
       updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
     )`,
   },
+  {
+    name: 'v008_classification_cache',
+    sql: `CREATE TABLE IF NOT EXISTS classification_cache (
+      diff_hash VARCHAR(64) PRIMARY KEY,
+      field_name VARCHAR(64) NOT NULL,
+      verdict VARCHAR(32) NOT NULL,
+      reason TEXT NOT NULL,
+      confidence DECIMAL(4,3) NOT NULL DEFAULT 1.000,
+      version INT NOT NULL DEFAULT 1,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`,
+  },
 ];
 
 export async function runMigrations(sqlClient) {
