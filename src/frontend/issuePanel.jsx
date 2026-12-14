@@ -33,6 +33,8 @@ const EMPTY_FIELDS = {
   deadline: '',
 };
 
+const shortVerdict = (v) => (v === 'NEEDS_HUMAN_REVIEW' ? 'REVIEW' : v);
+
 const IssuePanelApp = () => {
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -102,9 +104,9 @@ const IssuePanelApp = () => {
         setFeedback({ appearance: 'information', title: 'No Changes', text: 'All 6 brief fields match the current version.' });
       } else {
         setFeedback({
-          appearance: res.verdict === 'MATERIAL' ? 'warning' : res.verdict === 'NEEDS_HUMAN_REVIEW' ? 'warning' : 'confirmation',
-          title: `Classified: ${res.verdict}${res.roundBurned ? ` (Round R${res.roundBurned} Burned)` : ''}`,
-          text: `${res.reason} | LLM called: ${res.llmCalled ? 'Yes' : 'No'}`,
+          appearance: res.verdict === 'MATERIAL' || res.verdict === 'NEEDS_HUMAN_REVIEW' ? 'warning' : 'confirmation',
+          title: `Classified: ${shortVerdict(res.verdict)}${res.roundBurned ? ` (R${res.roundBurned} Burned)` : ''}`,
+          text: `Verdict: ${res.verdict} — ${res.reason} | LLM called: ${res.llmCalled ? 'Yes' : 'No'}`,
         });
       }
     } catch (err) {
@@ -142,7 +144,7 @@ const IssuePanelApp = () => {
     return (
       <Box padding="space.150">
         <Stack space="space.150">
-          <Heading as="h3">Notchcard Kickoff — {data.issueKey}</Heading>
+          <Heading as="h3">{`Notchcard Kickoff — ${data.issueKey}`}</Heading>
           <Text>Lock the kickoff rubric and version 1 of the campaign brief to start tracking agency revision rounds.</Text>
           <Stack space="space.100">
             <Label labelFor="nc-camp">Campaign Name</Label>
@@ -199,25 +201,29 @@ const IssuePanelApp = () => {
       <Stack space="space.200">
         <Stack space="space.100">
           <Heading as="h3">{`Notchcard — ${brief.campaign_name} (${brief.agency_name})`}</Heading>
-          <Inline space="space.100">
+          <Inline space="space.100" shouldWrap>
             {punchSlots}
           </Inline>
-          <Inline space="space.100">
-            <Badge appearance={remaining === 0 ? 'removed' : 'primary'}>{`Rounds left: ${remaining} / ${included}`}</Badge>
+          <Inline space="space.100" shouldWrap>
+            <Badge appearance={remaining === 0 ? 'removed' : 'primary'}>{`${remaining}/${included} rounds left`}</Badge>
             <Badge appearance="default">{`Brief v${brief.current_brief_version}`}</Badge>
-            <Lozenge appearance="inprogress">{`Rubric v${rubric?.rubric_version || '1.0.0'} (LOCKED)`}</Lozenge>
+            <Lozenge appearance="inprogress">{`Rubric v${rubric?.rubric_version || '1.0.0'} LOCKED`}</Lozenge>
           </Inline>
-          <Text>{`Issue: ${data.issueKey} | Baseline: Brief v${brief.baseline_brief_version} | Daily LLM quota remaining: ${Math.max(0, data.llmUsageToday.cap - data.llmUsageToday.count)} / ${data.llmUsageToday.cap}`}</Text>
+          <Text>{`Issue: ${data.issueKey} | Baseline: Brief v${brief.baseline_brief_version} | LLM quota left: ${Math.max(0, data.llmUsageToday.cap - data.llmUsageToday.count)}/${data.llmUsageToday.cap}`}</Text>
         </Stack>
 
         {pending && (
-          <SectionMessage title={`Human Review Needed (Brief v${pending.fromVersion} -> v${pending.toVersion})`} appearance="warning">
+          <SectionMessage title={`REVIEW — Brief v${pending.fromVersion} -> v${pending.toVersion}`} appearance="warning">
             <Stack space="space.100">
+              <Inline space="space.100" shouldWrap>
+                <Lozenge appearance="moved">REVIEW</Lozenge>
+                <Text>Full verdict: NEEDS_HUMAN_REVIEW</Text>
+              </Inline>
               <Text>{`Field: ${pending.field} — ${pending.reason}`}</Text>
               {(pending.diffs || []).map((d) => (
                 <Text key={d.field}>{`${d.field}: "${d.oldText}" -> "${d.newText}"`}</Text>
               ))}
-              <Inline space="space.100">
+              <Inline space="space.100" shouldWrap>
                 <Button appearance="subtle" isDisabled={busy} onClick={() => handleResolveReview('COSMETIC')}>
                   Accept as cosmetic
                 </Button>
@@ -260,8 +266,8 @@ const IssuePanelApp = () => {
             notches.map((n) => (
               <Box key={n.id} padding="space.100">
                 <Stack space="space.050">
-                  <Inline space="space.100">
-                    <Lozenge appearance="removed">{`R${n.round_number} BURNED`}</Lozenge>
+                  <Inline space="space.100" shouldWrap>
+                    <Lozenge appearance="removed">{`R${n.round_number} MATERIAL`}</Lozenge>
                     <Text>{`Brief v${n.from_version} -> v${n.to_version}`}</Text>
                   </Inline>
                   <Text>{`Reason: ${n.reason}`}</Text>
@@ -274,10 +280,21 @@ const IssuePanelApp = () => {
           )}
         </Stack>
 
-        <Stack space="space.050">
+        <Stack space="space.100">
           <Heading as="h4">{`Brief Version History (${versions.length})`}</Heading>
-          {versions.slice(0, 5).map((v) => (
-            <Text key={v.id}>{`v${v.brief_version} — ${v.created_at} by ${v.authored_by || 'user'} | deadline: ${v.deadline || '-'}`}</Text>
+          {versions.slice(0, 6).map((v) => (
+            <Box key={v.id} padding="space.050">
+              <Stack space="space.050">
+                <Text>{`v${v.brief_version} — ${v.created_at} by ${v.authored_by || 'user'}`}</Text>
+                {(v.diffs || []).length === 0 ? (
+                  <Text>• Kickoff baseline snapshot (v1)</Text>
+                ) : (
+                  v.diffs.map((d) => (
+                    <Text key={`${v.id}-${d.field}`}>{`• ${d.field}: "${d.oldText}" -> "${d.newText}"`}</Text>
+                  ))
+                )}
+              </Stack>
+            </Box>
           ))}
         </Stack>
       </Stack>
