@@ -457,8 +457,23 @@ export async function getBriefState(sqlClient, issueKey) {
       .execute(),
   ]);
 
-  const versions = verRes?.rows || [];
-  const versionMap = new Map(versions.map((v) => [Number(v.brief_version), v]));
+  const rawVersions = verRes?.rows || [];
+  const versionMap = new Map(rawVersions.map((v) => [Number(v.brief_version), v]));
+  const versions = rawVersions.map((v) => {
+    const prev = versionMap.get(Number(v.brief_version) - 1);
+    if (!prev) {
+      return { ...v, diffs: [] };
+    }
+    const diffs = [];
+    for (const f of BRIEF_FIELDS) {
+      const oldVal = prev[f] ?? '';
+      const newVal = v[f] ?? '';
+      if (oldVal !== newVal) {
+        diffs.push({ field: f, oldText: oldVal, newText: newVal });
+      }
+    }
+    return { ...v, diffs };
+  });
 
   const notches = (notchRes?.rows || []).map((n) => {
     const fromRow = versionMap.get(Number(n.from_version)) || {};
