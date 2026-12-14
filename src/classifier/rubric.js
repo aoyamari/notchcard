@@ -7,6 +7,14 @@ export const DEFAULT_RUBRIC = Object.freeze({
   locked: true,
   minConfidence: 0.7,
   salamiDriftThreshold: 0.35,
+  smallNumericDriftThreshold: 0.05,
+  standardAspectRatios: [
+    { name: '1:1', ratio: 1.0 },
+    { name: '4:5', ratio: 0.8 },
+    { name: '9:16', ratio: 0.5625 },
+    { name: '16:9', ratio: 1.7778 },
+    { name: '1.91:1', ratio: 1.91 },
+  ],
   fields: {
     objective: {
       materialWhen: 'Campaign goal, conversion event, value proposition, or obligation polarity (must vs may, include vs exclude) changes.',

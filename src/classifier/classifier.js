@@ -159,10 +159,21 @@ function extractNumericAndUnitTokens(text) {
   return (matches || []).sort();
 }
 
-function aspectRatioClass(w, h) {
-  const maxDim = Math.max(w, h, 1);
-  if (Math.abs(w - h) / maxDim <= 0.05) return 'square';
-  return w > h ? 'landscape' : 'portrait';
+function snapAspectRatioClass(w, h, standardRatios = DEFAULT_RUBRIC.standardAspectRatios) {
+  const actual = Math.max(w, 1) / Math.max(h, 1);
+  const list = Array.isArray(standardRatios) && standardRatios.length > 0
+    ? standardRatios
+    : DEFAULT_RUBRIC.standardAspectRatios;
+  let best = list[0].name;
+  let bestDist = Infinity;
+  for (const r of list) {
+    const dist = Math.abs(Math.log(actual / r.ratio));
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = r.name;
+    }
+  }
+  return best;
 }
 
 function parseDimToken(tok) {
@@ -176,11 +187,14 @@ function parseUnitNumToken(tok) {
 }
 
 /**
- * Product Rule C: small numeric/dimension shift (<5% drift and same aspect-ratio class,
- * no format breakpoint crossed) => NEEDS_HUMAN_REVIEW instead of MATERIAL.
+ * Product Rule C (rubric-driven): small numeric/dimension shift (< smallNumericDriftThreshold,
+ * default 5%, snapped to the same standard aspect-ratio class from rubric_snapshot)
+ * => NEEDS_HUMAN_REVIEW instead of MATERIAL.
  */
-function isSmallNumericShiftOnly(numOld, numNew) {
+function isSmallNumericShiftOnly(numOld, numNew, rubric = DEFAULT_RUBRIC) {
   if (numOld.length === 0 || numOld.length !== numNew.length) return false;
+  const maxDrift = rubric?.smallNumericDriftThreshold ?? DEFAULT_RUBRIC.smallNumericDriftThreshold ?? 0.05;
+  const standardRatios = rubric?.standardAspectRatios ?? DEFAULT_RUBRIC.standardAspectRatios;
   let sawAnyChange = false;
   for (let i = 0; i < numOld.length; i++) {
     const a = numOld[i];
@@ -191,13 +205,15 @@ function isSmallNumericShiftOnly(numOld, numNew) {
     const da = parseDimToken(a);
     const db = parseDimToken(b);
     if (da && db) {
-      if (aspectRatioClass(da.w, da.h) !== aspectRatioClass(db.w, db.h)) return false;
+      if (snapAspectRatioClass(da.w, da.h, standardRatios) !== snapAspectRatioClass(db.w, db.h, standardRatios)) {
+        return false;
+      }
       const wDrift = Math.abs(db.w - da.w) / Math.max(da.w, 1);
       const hDrift = Math.abs(db.h - da.h) / Math.max(da.h, 1);
       const arA = da.w / Math.max(da.h, 1);
       const arB = db.w / Math.max(db.h, 1);
       const arDrift = Math.abs(arB - arA) / Math.max(arA, 0.0001);
-      if (wDrift >= 0.05 || hDrift >= 0.05 || arDrift >= 0.05) return false;
+      if (wDrift >= maxDrift || hDrift >= maxDrift || arDrift >= maxDrift) return false;
       continue;
     }
 
@@ -205,7 +221,7 @@ function isSmallNumericShiftOnly(numOld, numNew) {
     const ub = parseUnitNumToken(b);
     if (ua && ub && ua.prefix === ub.prefix && ua.unit === ub.unit && ua.val > 0) {
       const drift = Math.abs(ub.val - ua.val) / ua.val;
-      if (drift >= 0.05) return false;
+      if (drift >= maxDrift) return false;
       continue;
     }
 
@@ -222,8 +238,8 @@ function extractSpecTokens(text) {
 function isReorderedListEqual(oldStr, newStr) {
   const splitItems = (s) =>
     canonicalizeUnitsAndGlyphs(s)
-      .split(/[\n,;]+/)
-      .map((item) => normalizeText(item.replace(/^\s*(?:and|&|\+)\s+/i, '')))
+      .split(/[\n,;/|+]+/)
+      .map((item) => normalizeText(item.replace(/^\s*(?:and|dan|&)\s+/i, '')))
       .filter(Boolean);
   const a = splitItems(oldStr);
   const b = splitItems(newStr);
@@ -382,12 +398,13 @@ export function classifyFieldDeterministic(field, oldText, newText, rubric = DEF
     const numOld = extractNumericAndUnitTokens(oldStr);
     const numNew = extractNumericAndUnitTokens(newStr);
     if (JSON.stringify(numOld) !== JSON.stringify(numNew)) {
-      if (isSmallNumericShiftOnly(numOld, numNew)) {
+      if (isSmallNumericShiftOnly(numOld, numNew, rubric)) {
+        const pct = Math.round((rubric?.smallNumericDriftThreshold ?? 0.05) * 100);
         return {
           decided: true,
           verdict: VERDICTS.NEEDS_HUMAN_REVIEW,
           field,
-          reason: `Small numeric/dimension shift (<5% drift, same aspect-ratio class) in ${field} ([${numOld.join(', ')}] -> [${numNew.join(', ')}]); human review recommended.`,
+          reason: `Small numeric/dimension shift (<${pct}% drift, same snapped standard aspect ratio) in ${field} ([${numOld.join(', ')}] -> [${numNew.join(', ')}]); human review recommended.`,
           confidence: 0.85,
         };
       }
@@ -579,14 +596,15 @@ export async function classifyChangeSet({
 
   async function evaluatePair(field, prevText, nextText) {
     const hash = computeDiffHash(rubric.rubricVersion, field, prevText, nextText);
-    if (cache && cache.has(hash)) {
-      return { ...cache.get(hash), cached: true, llmCalled: false };
+    if (cache && (await cache.has(hash))) {
+      const hit = await cache.get(hash);
+      return { ...hit, cached: true, llmCalled: false };
     }
 
     const det = classifyFieldDeterministic(field, prevText, nextText, rubric);
     if (det.decided) {
       const out = { ...det, llmCalled: false, cached: false, diffHash: hash };
-      if (cache) cache.set(hash, out);
+      if (cache) await cache.set(hash, out);
       return out;
     }
 
@@ -635,7 +653,7 @@ export async function classifyChangeSet({
       }
       const validated = validateLlmOutput(resp?.result, field, rubric.minConfidence ?? 0.7);
       const out = { ...validated, llmCalled: true, cached: false, diffHash: hash };
-      if (cache) cache.set(hash, out);
+      if (cache) await cache.set(hash, out);
       return out;
     } catch (err) {
       return {
