@@ -4,6 +4,7 @@
  */
 
 export const DAILY_LLM_CAP = 200;
+export const CUSTOM_ATTACK_DAILY_CAP = 10;
 
 export const MIGRATIONS = [
   {
@@ -126,6 +127,16 @@ export const MIGRATIONS = [
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
     )`,
   },
+  {
+    name: 'v009_custom_attack_usage',
+    sql: `CREATE TABLE IF NOT EXISTS custom_attack_usage (
+      usage_date VARCHAR(10) PRIMARY KEY,
+      call_count INT NOT NULL DEFAULT 0,
+      daily_cap INT NOT NULL DEFAULT 10,
+      version INT NOT NULL DEFAULT 1,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    )`,
+  },
 ];
 
 export async function runMigrations(sqlClient) {
@@ -188,4 +199,47 @@ export async function getLlmUsageToday(sqlClient) {
     count: row ? Number(row.call_count) : 0,
     cap: row ? Number(row.daily_cap) : DAILY_LLM_CAP,
   };
+}
+
+export async function reserveCustomAttackCall(sqlClient, cap = CUSTOM_ATTACK_DAILY_CAP) {
+  const today = utcDateKey();
+  await sqlClient
+    .prepare(
+      `INSERT IGNORE INTO custom_attack_usage (usage_date, call_count, daily_cap, version) VALUES (?, 0, ?, 1)`
+    )
+    .bindParams(today, cap)
+    .execute();
+
+  const upd = await sqlClient
+    .prepare(
+      `UPDATE custom_attack_usage SET call_count = call_count + 1, version = version + 1 WHERE usage_date = ? AND call_count < daily_cap`
+    )
+    .bindParams(today)
+    .execute();
+
+  const rowRes = await sqlClient
+    .prepare(`SELECT call_count, daily_cap FROM custom_attack_usage WHERE usage_date = ?`)
+    .bindParams(today)
+    .execute();
+  const row = rowRes?.rows?.[0] || { call_count: cap, daily_cap: cap };
+  const affected = upd?.rows?.affectedRows ?? upd?.affectedRows ?? 0;
+  return {
+    allowed: affected > 0,
+    count: Number(row.call_count),
+    cap: Number(row.daily_cap),
+    remaining: Math.max(0, Number(row.daily_cap) - Number(row.call_count)),
+    date: today,
+  };
+}
+
+export async function getCustomAttackUsageToday(sqlClient) {
+  const today = utcDateKey();
+  const rowRes = await sqlClient
+    .prepare(`SELECT call_count, daily_cap FROM custom_attack_usage WHERE usage_date = ?`)
+    .bindParams(today)
+    .execute();
+  const row = rowRes?.rows?.[0];
+  const count = row ? Number(row.call_count) : 0;
+  const cap = row ? Number(row.daily_cap) : CUSTOM_ATTACK_DAILY_CAP;
+  return { date: today, count, cap, remaining: Math.max(0, cap - count) };
 }
