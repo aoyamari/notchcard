@@ -68,7 +68,7 @@ External creative agency contracts typically include a fixed number of revision 
 
 All three Run 1 hard errors (`B01`, `B02`, `B03`) came from missing unit/glyph/number normalization (`15sec` vs `15s`, `1080 × 1080 px` vs `1080x1080px`, `1,000` vs `1000`).
 
-- **Blind set 2 (30 cases, independent AI, frozen run)**: **20/30** (`v2.13.0`, commit `e0799ce`, Det + LLM: `5` hard errors — all 5 from deterministic rules, `0` from LLM — `5` soft, `0/3` prompt-injection hard errors on `C25`/`C27`/`C29`, `24` LLM calls; Det-Only: `13/30`, `5` hard, `12` soft, `0` LLM calls; details in [BLIND2.md](BLIND2.md)).
+- **Blind set 2 (30 cases, independent AI, frozen run)**: **20/30** (`v2.13.0`, commit `e0799ce`, Det + LLM: `5` hard errors — all `5` from the deterministic layer, `0` from the LLM layer — `5` soft, `0/3` prompt-injection hard errors on `C25`/`C27`/`C29`, `24` LLM calls; Det-Only: `13/30`, `5` hard, `12` soft, `0` LLM calls; details in [BLIND2.md](BLIND2.md)). Those 5 deterministic hard errors were subsequently fixed with general rules in `v2.14.0` (det-only hard errors reduced from `5` to `0` with `0` new regressions); post-fix scores are no longer blind.
 
 ### 2. Post-Fix Validation (Non-Blind) & Regression
 
