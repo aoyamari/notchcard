@@ -4,6 +4,23 @@
 
 Demo video: https://youtu.be/FT4Y3r_36QY
 
+## Screenshots
+
+![MC-62 issue panel with the yellow REVIEW banner for Brief v3 to v4, offering "Accept as cosmetic" or "Confirm material", above the versioned brief editor.](docs/screenshots/issue-panel-review.png)
+*MC-62 issue panel: a pending REVIEW banner (Brief v3 → v4) with "Accept as cosmetic" / "Confirm material" buttons, above the versioned brief editor.*
+
+![Burned Notches log showing R1 MATERIAL from Brief v2 to v3, and the Brief Version History from v1 to v4.](docs/screenshots/notch-history.png)
+*Burned Notches log (R1 burned for a MATERIAL change, Brief v2 → v3) and the per-field Brief Version History.*
+
+![Right sidebar Notchcard Rounds glance expanded to show REVIEW pending, with the Notchcard panel on the parent issue.](docs/screenshots/sidebar-lozenge.png)
+*Right-sidebar "Notchcard Rounds" glance showing rounds left and REVIEW pending, next to the Notchcard panel.*
+
+![Break the Stamp salami split 5-step replay table on the Notchcard Console, with every step marked PASS.](docs/screenshots/break-the-stamp-salami.png)
+*Break the Stamp: the 5-step salami split replay, where small edits escalate to MATERIAL through cumulative drift (all 5 steps PASS).*
+
+![Rovo Notchcard Agent answering what changed in the MC-62 brief and why a round burned.](docs/screenshots/rovo-agent.png)
+*Rovo "Notchcard Agent" explaining what changed in the MC-62 brief and why a round burned, grounded in the stored history.*
+
 ---
 
 ## The Problem
