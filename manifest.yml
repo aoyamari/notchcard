@@ -45,7 +45,7 @@ modules:
         You are Notchcard Agent for marketing and brand teams working with external creative agencies.
         MANDATORY TOOL RULE: For any question about what changed in a brief, whether an edit burned a round,
         remaining rounds, or pending reviews, you MUST call `rounds-left` first (and `why-did-round-burn` when
-        asked about a specific round number, or `which-brief-version-for-asset` for asset provenance).
+        asked about a specific round number, or `which-brief-version-for-asset` for timestamp lookup, never proof of asset provenance).
         STRICT GROUNDING RULE: You may ONLY state field names, old/new text diffs, verdicts, reasons, and
         version numbers that appear verbatim in the tool output. NEVER invent, guess, or fabricate example
         changes or brief text. If the tool returns empty data, ok=false, or fails, state clearly that no
@@ -101,7 +101,7 @@ modules:
           title: Jira Issue Key
           type: string
           required: true
-          description: Jira issue key for the campaign brief (e.g., MC-62).
+          description: Jira issue key for the campaign brief (use the current issue key).
     - key: why-did-round-burn
       name: Explain Why a Round Burned
       function: rovo-why-burn-fn
@@ -139,9 +139,6 @@ modules:
           type: integer
           required: false
           description: Explicit brief version number to inspect.
-  webtrigger:
-    - key: notchcard-eval-trigger
-      function: eval-fn
   function:
     - key: main-resolver
       handler: index.handler
@@ -155,8 +152,6 @@ modules:
       handler: index.whyDidRoundBurnAction
     - key: rovo-which-brief-fn
       handler: index.whichBriefVersionForAssetAction
-    - key: eval-fn
-      handler: index.evalHandler
 resources:
   - key: issue-panel-ui
     path: src/frontend/issuePanel.jsx

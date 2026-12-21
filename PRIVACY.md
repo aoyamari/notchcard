@@ -1,33 +1,31 @@
-# Privacy Policy — Notchcard
+# Notchcard privacy notice
 
-*Last updated: December 14, 2026*
+## What the app processes
 
-## 1. Hosting & Architecture
+Notchcard tracks brief edits saved through its Jira issue panel. It does not use ordinary Jira field edits or comments as brief revisions. The app uses Jira issue and user information to identify the issue, check access and attribute changes or review decisions.
 
-Notchcard runs entirely on **Atlassian Forge**. The app manifest declares no external fetch permissions (`permissions.external`) and no remote servers (`remotes`).
+Notchcard uses Forge SQL for records associated with the app installation. These can include:
 
-## 2. Data Stored & Location
+- Issue identifiers, brief text and version history, including previous and replacement field values.
+- The kickoff rubric snapshot, verdicts and reasons, revision rounds, timestamps and account identifiers for authors or reviewers.
+- Classification cache entries and daily usage counters for model calls and custom examples.
 
-Notchcard stores the following operational records in **Atlassian Forge SQL** (Atlassian-hosted MySQL), scoped to the installing Jira site:
+## AI and hosting
 
-- Campaign brief metadata and per-field version snapshots (`briefs`, `brief_versions`)
-- Change-set diffs, materiality classifications, and SHA-256 diff cache entries (`change_sets`, `classifications`, `classification_cache`)
-- Burned revision round records and locked kickoff rubric snapshots (`notches`, `rubric_snapshots`)
-- Daily per-installation rate-limit counters (`llm_usage`, `custom_attack_usage`)
+The app runs on Atlassian Forge. Its manifest does not declare external fetch destinations or a developer-hosted remote. When rules leave an edit undecided, the classifier can send field text and relevant comparison context to Forge LLM (`@forge/llm`). Console examples and custom inputs can also use the model. Rovo actions can return brief history and round information to the agent in response to a question.
 
-Notchcard also reads and writes standard Jira issue comments (for diff/verdict notifications) using the Jira scopes declared in `manifest.yml` (`read:jira-work`, `write:jira-work`, `storage:app`).
+Use fictional text for demos. Avoid including sensitive information in briefs, custom examples or agent questions.
 
-## 3. Data Egress & AI Processing
+## Jira comments
 
-- **No third-party developer servers**: Notchcard does not transmit customer data to any external server owned or operated by the developer.
-- **Atlassian Forge LLM**: Only brief field diffs that cannot be resolved deterministically are sent to **Atlassian Forge LLM** (`@forge/llm`, model `claude-haiku-5-5`) within Atlassian's platform, subject to a hard cap of **200 calls/day per installation**.
+Notchcard can post issue comments for `MATERIAL` changes, requests for human review and human decisions, including a decision to accept an edit as cosmetic. An automatic `COSMETIC` verdict does not trigger a comment. Comments may include excerpts of old and new text, a reason, version numbers and remaining rounds. People with access to the comments in Jira may see these details.
 
-## 4. Data Sharing & Retention
+## Retention and recovery
 
-- Notchcard does **not** sell, rent, or share customer data with third parties.
-- All app data is isolated to the installing Atlassian site and is deleted when the app is uninstalled, in accordance with Atlassian Forge storage retention behavior.
+Uninstalling the app does not immediately erase Forge-hosted storage. Atlassian provides a **28-day recovery window after uninstall**. If you need the data back, contact the app developer promptly. With customer consent, the developer must submit a recovery request to Atlassian **within 21 days of uninstall**. Reinstalling the app does not automatically restore the previous data.
 
-## 5. Contact
+Jira stores issue comments separately. The Forge recovery window does not apply to them. Comments can remain after uninstall and are subject to Jira permissions and retention settings. Ask a Jira administrator about removing them.
 
-For privacy questions, support, or data inquiries, please open an issue at:
-https://github.com/aoyamari/notchcard/issues
+## Contact
+
+For privacy or recovery inquiries, contact the developer through the [project issue tracker](https://github.com/aoyamari/notchcard/issues). Keep private details out of public issues and ask for a private follow-up if needed.

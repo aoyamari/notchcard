@@ -80,29 +80,5 @@ async function runDeterministicLocal() {
   console.log(JSON.stringify(out, null, 2));
 }
 
-async function runLiveForge(urlFile) {
-  const url = fs.readFileSync(urlFile, 'utf8').trim();
-  const healthRes = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ op: 'health' }),
-  });
-  const health = await healthRes.json();
-
-  const evalRes = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ op: 'classify_batch', useLlm: true, cases }),
-  });
-  const evalData = await evalRes.json();
-  const summary = evalData.results ? summarize(evalData.results) : null;
-  console.log(JSON.stringify({ health, evalData, summary }, null, 2));
-}
-
-const mode = process.argv[2] || 'local';
-if (mode === 'live') {
-  const urlFile = process.argv[3] || '/tmp/wt_notchcard.url';
-  await runLiveForge(urlFile);
-} else {
-  await runDeterministicLocal();
-}
+if (process.argv[2] && process.argv[2] !== 'local') throw Error('Only local evaluation is supported.');
+await runDeterministicLocal();

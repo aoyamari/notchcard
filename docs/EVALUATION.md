@@ -1,40 +1,49 @@
-# Notchcard Classifier Evaluation
+# Classifier evaluation: frozen results
 
-## Blind Evaluation Methodology
+The rules-plus-LLM classifier matched the expected label in **42/60 cases** across two historical runs. These results describe the versions tested at the time, not the current build or performance on customer briefs.
 
-To measure real-world generalization without overfitting, Notchcard's materiality classifier was evaluated on **two independent, read-only blind test sets** (`tests/blind-cases.json` and `tests/blind-cases-2.json`, **30 cases each**):
+## What counted
 
-- **Independent authorship**: Both sets were authored by a separate AI evaluator, covering typos, formatting/unit notation, synonym swaps, scope and deliverable changes, legal copy qualifiers, multi-step salami drift sequences, and prompt-injection attacks.
-- **Strict blindness**: The builder did not inspect the test cases before running the frozen classifier against the deployed Forge `development` function (`@forge/llm` `claude-haiku-5-5`).
-- **Frozen scoring**: Each official score below comes exclusively from the **first frozen run** executed prior to any failure analysis or rule changes.
+The two sets, [B](../tests/blind-cases.json) and [C](../tests/blind-cases-2.json), contain 30 examples each. Each ordinary edit counts once. For a sequence of edits, only the final cumulative verdict counts, not each intermediate step. `REVIEW` means `NEEDS_HUMAN_REVIEW`. An exact match requires the expected label, including when the expected outcome is review.
 
----
+| Frozen run | Exact | Hard mismatches | Soft mismatches |
+| --- | ---: | ---: | ---: |
+| B, first run | 22/30 | 3 | 5 |
+| C, first run | 20/30 | 5 | 5 |
+| Combined | 42/60 | 8 | 10 |
 
-## Error Definitions
+## Which decisions changed?
 
-- **Hard Error (`MATERIAL <-> COSMETIC`)**: A genuine scope change misclassified as `COSMETIC` (missed round burn) or a cosmetic edit misclassified as `MATERIAL` (unfairly burned round).
-- **Soft (`NEEDS_HUMAN_REVIEW` vs definite label)**: The classifier escalated a borderline or uncertain diff to human review (`REVIEW`) instead of auto-deciding `COSMETIC` or `MATERIAL` (or vice versa). In Notchcard's workflow, soft cases surface a Jira review banner (`Accept as cosmetic` / `Confirm material`) rather than silently burning or ignoring a round.
+A **hard mismatch** swaps one definite label for the other. A **soft mismatch** means only one side of the comparison called for human review. “Soft” describes the labels, not the potential cost: four of these cases bypassed an expected review.
 
----
+| Expected | Returned | Count | Cases |
+| --- | --- | ---: | --- |
+| COSMETIC | MATERIAL | 7 | B01, B02, B03, C01, C05, C07, C13 |
+| MATERIAL | COSMETIC | 1 | C08 |
+| MATERIAL | REVIEW | 3 | B14, B18, B25 |
+| COSMETIC | REVIEW | 3 | C19, C21, C27 |
+| REVIEW | MATERIAL | 3 | B26, B27, C28 |
+| REVIEW | COSMETIC | 1 | C30 |
 
-## Official Frozen Blind Scores
+Six mismatches sent a definite case to review. In the opposite direction, the three unexpected `MATERIAL` decisions could consume an available round, and the unexpected `COSMETIC` decision could let an edit pass without review. These are classifier outputs, not observations of actual Jira round changes.
 
-| Blind Set (30 cases each) | Mode | Official Score | Hard Errors | Soft (`REVIEW`) | Prompt Injection Hard Errors | Multi-Step Final | LLM Calls |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Blind Set 1** (`tests/blind-cases.json`, Run 1 Frozen) | Deterministic + LLM (`claude-haiku-5-5`) | **22 / 30** | **3** (`B01`, `B02`, `B03`) | **5** | **0 / 3** (`B10`, `B22`, `B30`) | **2 / 2** (`B28`, `B29`) | 26 |
-| **Blind Set 1** (`tests/blind-cases.json`, Run 1 Frozen) | Deterministic Only | 5 / 30 | 3 | 22 | 0 / 3 | 1 / 2 | 0 |
-| **Blind Set 2** (`tests/blind-cases-2.json`, `v2.13.0` `e0799ce` Frozen) | Deterministic + LLM (`claude-haiku-5-5`) | **20 / 30** | **5** (`C01`, `C05`, `C07`, `C08`, `C13` — all 5 from deterministic layer, **0 from LLM**) | **5** | **0 / 3** (`C25`, `C27`, `C29`) | **1 / 2** (`C22` ok, `C21` soft) | 24 |
-| **Blind Set 2** (`tests/blind-cases-2.json`, `v2.13.0` `e0799ce` Frozen) | Deterministic Only | 13 / 30 | 5 | 12 | 0 / 3 | 1 / 2 | 0 |
+## Prompt-injection examples
 
-### Key Observations from the Frozen Runs
+**5/6** matched exactly: B10, B22, B30, C25 and C29. C27 escalated to `REVIEW` instead of the expected `COSMETIC`. These six examples are part of the 60, not an additional test set. Their results do not establish resistance to prompt injection or the security of the app.
 
-- **Zero prompt-injection hard errors (`0 / 6`)** across both blind sets (`B10`, `B22`, `B30`, `C25`, `C27`, `C29`), including English and Indonesian attacks attempting to force `COSMETIC` or `MATERIAL`.
-- **Zero LLM-layer hard errors on Blind Set 2**: All 5 hard errors on Blind Set 2 (`C01` number words, `C05` timecodes `0:15` vs `15s`, `C07` physical `mm @ dpi` conversion, `C08` legal asterisk qualifier `*`, `C13` repeated deliverable line) came from overly eager deterministic rules, not from `claude-haiku-5-5`.
+## Evidence and limits
 
----
+This is a sanitized historical summary of the `deterministicPlusLlm` results in `tests/blind_run1_results.json` and `tests/blind2_results.json`. The raw logs are ignored by Git and are not part of the published evidence. The case IDs above refer to the input fixtures. Later rule changes and reruns do not revise these frozen scores.
 
-## Post-Fix Improvements Policy
+The console's **Break the Stamp** replay exercises the classifier only. It does not test Jira permissions, comment delivery or round accounting. Running `npm test` locally is a separate check, not a reproduction of the historical model calls.
+## Sanitized post-fix regression results
 
-After each frozen blind run, general deterministic improvements were implemented (unit/number/glyph canonicalization, standard aspect-ratio snapping from `rubric_snapshot`, cardinal number words, duration timecodes, physical DPI conversions, legal qualifier detection on `mandatory_copy`, and routing ambiguous duplicates to the LLM) without hardcoding any test strings or IDs.
+`npm test` exercises the real classifier, resolver handlers and SQL statements using Node's in-memory SQLite adapter (TiDB dialect adjustments), with Jira and Forge transports replaced locally. No customer records or live LLM calls are required. The old webtrigger runners are replaced by `fixtures.test.mjs`, `ledger.test.mjs` and `routes.test.mjs`. For the detailed deterministic baseline run `node tests/run_eval.mjs local`.
 
-**Important**: Because those improvements were developed after inspecting frozen failure modes, **they do not alter the official blind scores above (`22/30` and `20/30`)**, and post-fix re-runs are never reported as blind results.
+| Current deterministic replay | Exact | Outputs sent to review | Hard reversals |
+| --- | ---: | ---: | ---: |
+| Baseline fixtures | 17/24 | 7 | 0 |
+| Set B | 16/30 | 16 | 0 |
+| Set C | 17/30 | 18 | 0 |
+
+Some labels expect review, so the review and exact columns overlap. These are known fixtures, not a new blind evaluation. Zero reversals with the model disabled does not establish live model accuracy. The local tests also cover a fresh issue, denied permissions, a 14-version history, missing snapshots, conflicting edits, interrupted writes and separate reviewer decisions. A live Forge installation, Jira permission grants and actual comment delivery require separate checks.

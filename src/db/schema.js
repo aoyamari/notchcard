@@ -137,15 +137,51 @@ export const MIGRATIONS = [
       updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
     )`,
   },
+  // Legacy records are never inferred to be demos. Do not deduplicate existing
+  // rows silently: a failed unique index blocks use until operator reconciliation.
+  { name: 'v010_demo', sql: `ALTER TABLE briefs ADD COLUMN IF NOT EXISTS is_demo TINYINT NOT NULL DEFAULT 0` },
+  { name: 'v011_journal', sql: `ALTER TABLE briefs ADD COLUMN IF NOT EXISTS pending_op MEDIUMTEXT` },
+  {
+    name: 'v012_versions',
+    sql: `CREATE UNIQUE INDEX IF NOT EXISTS uq_brief_version ON brief_versions (brief_id, brief_version)`,
+  },
+  {
+    name: 'v013_rounds',
+    sql: `CREATE UNIQUE INDEX IF NOT EXISTS uq_brief_round ON notches (brief_id, round_number)`,
+  },
+  { name: 'v014_burn', sql: `CREATE UNIQUE INDEX IF NOT EXISTS uq_burn ON notches (change_set_id)` },
+  {
+    name: 'v015_decisions',
+    sql: `CREATE TABLE IF NOT EXISTS review_decisions (
+    change_set_id VARCHAR(64) PRIMARY KEY, brief_id VARCHAR(64) NOT NULL,
+    decision VARCHAR(32) NOT NULL, resolved_by VARCHAR(128) NOT NULL,
+    resolved_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, INDEX idx_review (brief_id)
+  )`,
+  },
+  {
+    name: 'v016_outbox',
+    sql: `CREATE TABLE IF NOT EXISTS brief_notifications (
+    id VARCHAR(64) PRIMARY KEY, brief_id VARCHAR(64) NOT NULL,
+    delivery VARCHAR(16) NOT NULL, comment_id VARCHAR(64), INDEX idx_delivery (brief_id)
+  )`,
+  },
+  { name: 'v017_marker', sql: `CREATE TABLE IF NOT EXISTS notchcard_schema_v17 (id INT PRIMARY KEY)` },
 ];
 
+// A durable per-install completion marker, never a process-wide tenant flag.
+// The marker is created last; every preceding statement is safe to re-run.
 export async function runMigrations(sqlClient) {
-  const results = [];
-  for (const m of MIGRATIONS) {
-    await sqlClient.executeDDL(m.sql);
-    results.push({ name: m.name, ok: true });
+  try {
+    await sqlClient.prepare('SELECT id FROM notchcard_schema_v17 LIMIT 1').execute();
+    return [];
+  } catch {
+    const completed = [];
+    for (const migration of MIGRATIONS) {
+      await sqlClient.executeDDL(migration.sql);
+      completed.push(migration.name);
+    }
+    return completed;
   }
-  return results;
 }
 
 export function utcDateKey(now = new Date()) {
@@ -159,9 +195,7 @@ export function utcDateKey(now = new Date()) {
 export async function reserveLlmCall(sqlClient, cap = DAILY_LLM_CAP) {
   const today = utcDateKey();
   await sqlClient
-    .prepare(
-      `INSERT IGNORE INTO llm_usage (usage_date, call_count, daily_cap, version) VALUES (?, 0, ?, 1)`
-    )
+    .prepare(`INSERT IGNORE INTO llm_usage (usage_date, call_count, daily_cap, version) VALUES (?, 0, ?, 1)`)
     .bindParams(today, cap)
     .execute();
 

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { DEFAULT_RUBRIC } from './rubric.js';
 
-export const CLASSIFIER_VERSION = '2.8.0';
+export const CLASSIFIER_VERSION = '2.9.0';
 export const PROMPT_VERSION = '2.0.0';
 
 export const VERDICTS = Object.freeze({
@@ -650,15 +650,29 @@ export const CLASSIFICATION_TOOL_SCHEMA = Object.freeze({
           enum: ['COSMETIC', 'MATERIAL', 'NEEDS_HUMAN_REVIEW'],
         },
         field: { type: 'string' },
-        reason: { type: 'string' },
+        reason: { type: 'string', minLength: 1, pattern: '\\S' },
         confidence: { type: 'number', minimum: 0, maximum: 1 },
       },
     },
   },
 });
 
+export function isClassification(raw, expectedField) {
+  return raw !== null && typeof raw === 'object' && !Array.isArray(raw)
+    && Object.keys(raw).length === 4
+    && ['verdict', 'field', 'reason', 'confidence'].every(key => Object.hasOwn(raw, key))
+    && Object.values(VERDICTS).includes(raw.verdict)
+    && typeof raw.field === 'string' && raw.field === expectedField
+    && typeof raw.reason === 'string' && raw.reason.trim().length > 0
+    && Number.isFinite(raw.confidence) && raw.confidence >= 0 && raw.confidence <= 1;
+}
+
 export function validateLlmOutput(raw, expectedField, minConfidence = 0.7) {
-  if (!raw || typeof raw !== 'object') {
+  return applyConfidenceRule(isClassification(raw, expectedField) ? raw : null, expectedField, minConfidence);
+}
+
+function applyConfidenceRule(raw, expectedField, minConfidence) {
+  if (!raw) {
     return {
       verdict: VERDICTS.NEEDS_HUMAN_REVIEW,
       field: expectedField,
@@ -666,17 +680,8 @@ export function validateLlmOutput(raw, expectedField, minConfidence = 0.7) {
       confidence: 0,
     };
   }
-  const verdict = String(raw.verdict || '').toUpperCase();
-  const confidence = Number(raw.confidence);
-  const reason = typeof raw.reason === 'string' && raw.reason.trim() ? raw.reason.trim() : 'No reason returned.';
-  if (!Object.values(VERDICTS).includes(verdict) || Number.isNaN(confidence)) {
-    return {
-      verdict: VERDICTS.NEEDS_HUMAN_REVIEW,
-      field: expectedField,
-      reason: 'Unrecognized verdict or non-numeric confidence from LLM.',
-      confidence: 0,
-    };
-  }
+  const { verdict, confidence } = raw;
+  const reason = raw.reason.trim();
   if (verdict !== VERDICTS.NEEDS_HUMAN_REVIEW && confidence < minConfidence) {
     return {
       verdict: VERDICTS.NEEDS_HUMAN_REVIEW,
@@ -748,7 +753,10 @@ export async function classifyChangeSet({
     const hash = computeDiffHash(rubric.rubricVersion, field, prevText, nextText);
     if (cache && (await cache.has(hash))) {
       const hit = await cache.get(hash);
-      return { ...hit, cached: true, llmCalled: false };
+      const { field: cachedField, verdict, reason, confidence } = hit ?? {};
+      if (isClassification({ field: cachedField, verdict, reason, confidence }, field)) {
+        return { ...hit, cached: true, llmCalled: false };
+      }
     }
 
     const det = classifyFieldDeterministic(field, prevText, nextText, rubric);
@@ -771,12 +779,14 @@ export async function classifyChangeSet({
     }
 
     const prompt = buildLlmPrompt(field, prevText, nextText, rubric);
+    const tool = structuredClone(CLASSIFICATION_TOOL_SCHEMA);
+    tool.function.parameters.properties.field.enum = [field];
     try {
       const resp = await llmClient({
         field,
         system: prompt.system,
         user: prompt.user,
-        tool: CLASSIFICATION_TOOL_SCHEMA,
+        tool,
       });
       if (resp?.capReached) {
         return {
@@ -794,22 +804,24 @@ export async function classifyChangeSet({
         return {
           verdict: VERDICTS.NEEDS_HUMAN_REVIEW,
           field,
-          reason: `LLM error/blocked: ${resp.error}`,
+          reason: 'LLM error or blocked response; human review required.',
           confidence: 0,
           llmCalled: true,
           cached: false,
           diffHash: hash,
         };
       }
-      const validated = validateLlmOutput(resp?.result, field, rubric.minConfidence ?? 0.7);
+      const result = resp?.result;
+      const valid = isClassification(result, field);
+      const validated = applyConfidenceRule(valid ? result : null, field, rubric.minConfidence ?? 0.7);
       const out = { ...validated, llmCalled: true, cached: false, diffHash: hash };
-      if (cache) await cache.set(hash, out);
+      if (cache && valid) await cache.set(hash, out);
       return out;
-    } catch (err) {
+    } catch {
       return {
         verdict: VERDICTS.NEEDS_HUMAN_REVIEW,
         field,
-        reason: `LLM exception: ${err.message}`,
+        reason: 'LLM request failed; human review required.',
         confidence: 0,
         llmCalled: true,
         cached: false,

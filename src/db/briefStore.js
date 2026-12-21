@@ -3,721 +3,559 @@ import { BRIEF_FIELDS, classifyChangeSet, VERDICTS } from '../classifier/classif
 import { DEFAULT_RUBRIC } from '../classifier/rubric.js';
 import { ALLOWED_MODEL } from '../llm/forgeLlmAdapter.js';
 
-function genId(prefix) {
-  return `${prefix}_${crypto.randomBytes(8).toString('hex')}`;
-}
+const { MATERIAL, COSMETIC, NEEDS_HUMAN_REVIEW: REVIEW } = VERDICTS;
+const id = () => crypto.randomUUID();
+const digest = (...data) => crypto.createHash('sha256').update(JSON.stringify(data)).digest('hex');
+const fail = (code, error) => ({ ok: false, code, error });
+const conflict = () => fail('CONFLICT', 'The brief changed. Refresh before editing or reviewing.');
+const exhausted = () =>
+  fail('ROUNDS_EXHAUSTED', 'No included rounds remain. Agree additional scope outside Notchcard.');
+const syncError = 'Jira comment not confirmed. Check issue activity before following up.';
+const fieldsOf = (row) => Object.fromEntries(BRIEF_FIELDS.map((f) => [f, row[f] ?? '']));
+const validFields = (values) =>
+  values &&
+  typeof values === 'object' &&
+  !Array.isArray(values) &&
+  Object.entries(values).every(
+    ([f, v]) => BRIEF_FIELDS.includes(f) && typeof v === 'string' && v.length <= (f === 'deadline' ? 64 : 5000)
+  );
+const execute = (db, query, ...params) =>
+  db
+    .prepare(query)
+    .bindParams(...params)
+    .execute();
+const rows = async (...args) => (await execute(...args)).rows;
+const one = async (...args) => (await rows(...args))[0];
+const changed = async (...args) => Number((await execute(...args)).rows.affectedRows) === 1;
+const head = (db, key) => one(db, 'SELECT * FROM briefs WHERE issue_key = ?', key);
 
-function hashChangeSet(rubricVersion, fromFields, toFields) {
-  const canonical = BRIEF_FIELDS.map((f) => `${f}:${fromFields[f] ?? ''}->${toFields[f] ?? ''}`).join('|');
-  return crypto.createHash('sha256').update(`${rubricVersion}|${canonical}`).digest('hex');
-}
-
-function extractFields(row) {
-  const out = {};
-  for (const f of BRIEF_FIELDS) {
-    out[f] = row?.[f] ?? '';
+// Forge SQL executes one statement per request. First CAS reserves the brief
+// with an immutable redo plan (including classifier output and generated IDs).
+// Any reader can finish these deterministic inserts, without re-running AI or
+// external side effects. Only the final CAS publishes counters + pointers.
+async function persist(db, b) {
+  const op = JSON.parse(b.pending_op);
+  const { snapshot, cs, decision, notch, notice } = op;
+  if (snapshot) {
+    await execute(
+      db,
+      `INSERT IGNORE INTO brief_versions
+      (id,brief_id,brief_version,objective,audience,deliverables,format_specs,mandatory_copy,deadline,authored_by)
+      VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      snapshot.id,
+      b.id,
+      op.current,
+      ...BRIEF_FIELDS.map((f) => snapshot.fields[f]),
+      snapshot.author
+    );
+    const saved = await one(
+      db,
+      'SELECT * FROM brief_versions WHERE brief_id=? AND brief_version=?',
+      b.id,
+      op.current
+    );
+    if (saved?.id !== snapshot.id || BRIEF_FIELDS.some((f) => saved[f] !== snapshot.fields[f]))
+      throw Error('Snapshot integrity conflict');
   }
-  return out;
+  if (cs) {
+    await execute(
+      db,
+      `INSERT IGNORE INTO change_sets
+      (id,brief_id,from_version,to_version,changed_fields,diff_hash,authored_by) VALUES (?,?,?,?,?,?,?)`,
+      cs.id,
+      b.id,
+      cs.from,
+      op.current,
+      cs.changed,
+      cs.hash,
+      snapshot.author
+    );
+    for (const fr of cs.results) {
+      await execute(
+        db,
+        `INSERT IGNORE INTO classifications
+        (id,change_set_id,diff_hash,field_name,verdict,reason,confidence,llm_called,model_id,salami_escalated)
+        VALUES (?,?,?,?,?,?,?,?,?,?)`,
+        fr.id,
+        cs.id,
+        fr.diffHash || cs.hash,
+        fr.field,
+        fr.verdict,
+        fr.reason,
+        Number(fr.confidence ?? 1),
+        fr.llmCalled ? 1 : 0,
+        fr.llmCalled ? ALLOWED_MODEL : null,
+        fr.salamiEscalated ? 1 : 0
+      );
+    }
+  }
+  if (decision) {
+    await execute(
+      db,
+      `INSERT IGNORE INTO review_decisions (change_set_id,brief_id,decision,resolved_by)
+      VALUES (?,?,?,?)`,
+      decision.cs,
+      b.id,
+      decision.verdict,
+      decision.actor
+    );
+    const saved = await one(db, 'SELECT * FROM review_decisions WHERE change_set_id=?', decision.cs);
+    if (saved?.decision !== decision.verdict || saved.resolved_by !== decision.actor)
+      throw Error('Decision integrity conflict');
+  }
+  if (notch) {
+    await execute(
+      db,
+      `INSERT IGNORE INTO notches
+      (id,brief_id,round_number,change_set_id,baseline_version,new_version,reason) VALUES (?,?,?,?,?,?,?)`,
+      notch.id,
+      b.id,
+      op.count,
+      notch.cs,
+      notch.previous,
+      op.baseline,
+      notch.reason
+    );
+    const saved = await one(db, 'SELECT id FROM notches WHERE brief_id=? AND round_number=?', b.id, op.count);
+    if (saved?.id !== notch.id) throw Error('Round integrity conflict');
+  }
+  if (notice)
+    await execute(
+      db,
+      `INSERT IGNORE INTO brief_notifications (id,brief_id,delivery) VALUES (?,?,'READY')`,
+      notice,
+      b.id
+    );
+  const totals = await one(db, 'SELECT COUNT(*) AS total FROM notches WHERE brief_id=?', b.id);
+  if (Number(totals.total) !== op.count) throw Error('Round count mismatch during recovery');
+  const published = await changed(
+    db,
+    `UPDATE briefs SET current_brief_version=?,baseline_brief_version=?,
+    burned_rounds=?,pending_op=NULL,status='ACTIVE' WHERE id=? AND version=? AND status='WRITING'`,
+    op.current,
+    op.baseline,
+    op.count,
+    b.id,
+    b.version
+  );
+  if (!published) {
+    // A competing recovery is successful only if this exact plan is committed.
+    const fresh = await head(db, b.issue_key);
+    if (!fresh || fresh.id !== b.id || fresh.status !== 'ACTIVE' || Number(fresh.version) !== Number(b.version))
+      throw Error('Publication conflict');
+  }
 }
 
-/**
- * Creates a new campaign brief at kickoff with a LOCKED read-only rubric snapshot
- * and initial brief_versions v1. Idempotent on issue_key if already initialized.
- */
+async function ready(db, key) {
+  let b = await head(db, key);
+  if (b?.status === 'WRITING' && b.pending_op) {
+    await persist(db, b);
+    b = await head(db, key);
+  }
+  if (b && b.status !== 'ACTIVE') throw Error('Brief unavailable during reset or recovery');
+  return b;
+}
+
 export async function createBriefWithKickoff(
-  sqlClient,
+  db,
   {
     issueKey,
     campaignName = 'Untitled Campaign',
     agencyName = 'External Creative Agency',
     includedRounds = 3,
     fields = {},
-    rubric = DEFAULT_RUBRIC,
-    authoredBy = 'system',
+    authoredBy,
+    isDemo = false,
   }
 ) {
-  const existing = await sqlClient
-    .prepare(`SELECT * FROM briefs WHERE issue_key = ?`)
-    .bindParams(issueKey)
-    .execute();
-
-  if (existing?.rows?.length > 0) {
-    return {
-      created: false,
-      alreadyExists: true,
-      brief: existing.rows[0],
-    };
-  }
-
-  const rubricId = genId('rub');
-  const briefId = genId('brf');
-  const bvId = genId('bv');
-  const lockedRubric = { ...rubric, locked: true };
-
-  await sqlClient
-    .prepare(
-      `INSERT INTO rubric_snapshots (id, rubric_version, rubric_json, version) VALUES (?, ?, ?, 1)`
-    )
-    .bindParams(rubricId, String(lockedRubric.rubricVersion || '1.0.0'), JSON.stringify(lockedRubric))
-    .execute();
-
-  await sqlClient
-    .prepare(
-      `INSERT INTO briefs (id, issue_key, campaign_name, agency_name, included_rounds, burned_rounds, current_brief_version, baseline_brief_version, rubric_snapshot_id, status, version)
-       VALUES (?, ?, ?, ?, ?, 0, 1, 1, ?, 'ACTIVE', 1)`
-    )
-    .bindParams(briefId, issueKey, campaignName, agencyName, Number(includedRounds), rubricId)
-    .execute();
-
-  const initFields = extractFields(fields);
-  await sqlClient
-    .prepare(
-      `INSERT INTO brief_versions (id, brief_id, brief_version, objective, audience, deliverables, format_specs, mandatory_copy, deadline, authored_by, version)
-       VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, 1)`
-    )
-    .bindParams(
-      bvId,
+  if (
+    !issueKey ||
+    !authoredBy ||
+    !validFields(fields) ||
+    !Number.isSafeInteger(includedRounds) ||
+    includedRounds < 1 ||
+    includedRounds > 100 ||
+    [campaignName, agencyName].some((s) => typeof s !== 'string' || s.length > 255)
+  )
+    return fail('INVALID', 'Check brief fields and included rounds (1–100).');
+  const existing = await ready(db, issueKey);
+  if (existing)
+    return isDemo && Number(existing.is_demo) === 1
+      ? { ok: true, created: false, alreadyExists: true, brief: existing }
+      : fail('EXISTS', 'This issue already has a brief.');
+  const rubricId = id(),
+    briefId = id();
+  const op = {
+    current: 1,
+    baseline: 1,
+    count: 0,
+    snapshot: { id: id(), author: authoredBy, fields: fieldsOf(fields) },
+  };
+  await execute(
+    db,
+    'INSERT INTO rubric_snapshots (id,rubric_version,rubric_json) VALUES (?,?,?)',
+    rubricId,
+    DEFAULT_RUBRIC.rubricVersion,
+    JSON.stringify(DEFAULT_RUBRIC)
+  );
+  if (
+    !(await changed(
+      db,
+      `INSERT IGNORE INTO briefs (id,issue_key,campaign_name,agency_name,included_rounds,rubric_snapshot_id,is_demo,status,pending_op)
+      VALUES (?,?,?,?,?,?,?,'WRITING',?)`,
       briefId,
-      initFields.objective,
-      initFields.audience,
-      initFields.deliverables,
-      initFields.format_specs,
-      initFields.mandatory_copy,
-      initFields.deadline,
-      authoredBy
-    )
-    .execute();
-
-  const createdRow = await sqlClient
-    .prepare(`SELECT * FROM briefs WHERE id = ?`)
-    .bindParams(briefId)
-    .execute();
-
-  return {
-    created: true,
-    alreadyExists: false,
-    brief: createdRow.rows[0],
-    rubricSnapshotId: rubricId,
-  };
-}
-
-/**
- * Code-level read-only enforcement for rubric_snapshots after kickoff.
- * Always rejects modification of a locked kickoff rubric.
- */
-export async function updateRubricSnapshot(sqlClient, rubricSnapshotId, _newRubricJson) {
-  const res = await sqlClient
-    .prepare(`SELECT id, rubric_version, locked_at FROM rubric_snapshots WHERE id = ?`)
-    .bindParams(rubricSnapshotId)
-    .execute();
-
-  const row = res?.rows?.[0];
-  if (!row) {
-    return { ok: false, code: 'RUBRIC_NOT_FOUND', error: `Rubric snapshot ${rubricSnapshotId} not found.` };
-  }
-  return {
-    ok: false,
-    code: 'RUBRIC_LOCKED',
-    error: `Rubric snapshot ${row.id} (v${row.rubric_version}) was locked at kickoff (${row.locked_at}) and is strictly read-only.`,
-  };
-}
-
-/**
- * End-to-end brief change-set pipeline:
- * 1) Loads current brief, previous version, baseline version, and locked rubric snapshot.
- * 2) Enforces idempotency on repeated identical change-sets within the same round.
- * 3) Persists brief_versions + change_sets, runs classifier (prev->new AND baseline->new), persists classifications.
- * 4) Burns at most ONE notch per revision round (idempotent + optimistic version check).
- * 5) Triggers deduped Jira/JSM comment on MATERIAL (burned/exhausted) or NEEDS_HUMAN_REVIEW.
- */
-export async function submitBriefChangeSet(
-  sqlClient,
-  {
-    issueKey,
-    updatedFields = {},
-    authoredBy = 'user',
-    llmClient = null,
-    notifyJira = null,
-    cache = new Map(),
-  }
-) {
-  const briefRes = await sqlClient
-    .prepare(`SELECT * FROM briefs WHERE issue_key = ?`)
-    .bindParams(issueKey)
-    .execute();
-  const brief = briefRes?.rows?.[0];
-  if (!brief) {
-    return { ok: false, error: `Brief not found for issue ${issueKey}. Run kickoff first.` };
-  }
-
-  const rubRes = await sqlClient
-    .prepare(`SELECT * FROM rubric_snapshots WHERE id = ?`)
-    .bindParams(brief.rubric_snapshot_id)
-    .execute();
-  const rubRow = rubRes?.rows?.[0];
-  const rubric = rubRow ? JSON.parse(rubRow.rubric_json) : DEFAULT_RUBRIC;
-
-  const curVerRes = await sqlClient
-    .prepare(`SELECT * FROM brief_versions WHERE brief_id = ? AND brief_version = ?`)
-    .bindParams(brief.id, brief.current_brief_version)
-    .execute();
-  const baseVerRes = await sqlClient
-    .prepare(`SELECT * FROM brief_versions WHERE brief_id = ? AND brief_version = ?`)
-    .bindParams(brief.id, brief.baseline_brief_version)
-    .execute();
-
-  const prevFields = extractFields(curVerRes?.rows?.[0]);
-  const baselineFields = extractFields(baseVerRes?.rows?.[0]);
-  const nextFields = { ...prevFields };
-  for (const f of BRIEF_FIELDS) {
-    if (updatedFields[f] !== undefined) {
-      nextFields[f] = String(updatedFields[f]);
-    }
-  }
-
-  const changedFields = BRIEF_FIELDS.filter((f) => prevFields[f] !== nextFields[f]);
-  if (changedFields.length === 0) {
-    return {
-      ok: true,
-      noChange: true,
-      verdict: VERDICTS.COSMETIC,
-      briefVersion: Number(brief.current_brief_version),
-      burnedRounds: Number(brief.burned_rounds),
-      includedRounds: Number(brief.included_rounds),
-      notchBurned: false,
-      notification: { posted: false, skipped: true, reason: 'No fields changed.' },
-    };
-  }
-
-  const diffHash = hashChangeSet(rubric.rubricVersion, prevFields, nextFields);
-
-  // Idempotency check: identical change-set already processed since current baseline?
-  const dupCsRes = await sqlClient
-    .prepare(
-      `SELECT cs.id, cs.to_version, c.verdict, c.reason, n.round_number, n.notified_comment_id
-       FROM change_sets cs
-       LEFT JOIN classifications c ON c.change_set_id = cs.id
-       LEFT JOIN notches n ON n.change_set_id = cs.id
-       WHERE cs.brief_id = ? AND cs.diff_hash = ? AND cs.from_version >= ?
-       ORDER BY cs.created_at DESC LIMIT 1`
-    )
-    .bindParams(brief.id, diffHash, brief.baseline_brief_version)
-    .execute();
-
-  if (dupCsRes?.rows?.length > 0) {
-    const dup = dupCsRes.rows[0];
-    return {
-      ok: true,
-      idempotentReplay: true,
-      changeSetId: dup.id,
-      verdict: dup.verdict || VERDICTS.COSMETIC,
-      reason: dup.reason || 'Already processed.',
-      briefVersion: Number(brief.current_brief_version),
-      burnedRounds: Number(brief.burned_rounds),
-      includedRounds: Number(brief.included_rounds),
-      notchBurned: false,
-      existingRoundNumber: dup.round_number ? Number(dup.round_number) : null,
-      notification: { posted: false, deduped: true, commentId: dup.notified_comment_id || null },
-    };
-  }
-
-  const fromVersion = Number(brief.current_brief_version);
-  const toVersion = fromVersion + 1;
-  const bvId = genId('bv');
-  const csId = genId('cs');
-
-  // 1. Persist new brief_version & change_set
-  await sqlClient
-    .prepare(
-      `INSERT INTO brief_versions (id, brief_id, brief_version, objective, audience, deliverables, format_specs, mandatory_copy, deadline, authored_by, version)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
-    )
-    .bindParams(
-      bvId,
-      brief.id,
-      toVersion,
-      nextFields.objective,
-      nextFields.audience,
-      nextFields.deliverables,
-      nextFields.format_specs,
-      nextFields.mandatory_copy,
-      nextFields.deadline,
-      authoredBy
-    )
-    .execute();
-
-  await sqlClient
-    .prepare(
-      `INSERT INTO change_sets (id, brief_id, from_version, to_version, changed_fields, diff_hash, debounced_count, authored_by, version)
-       VALUES (?, ?, ?, ?, ?, ?, 1, ?, 1)`
-    )
-    .bindParams(csId, brief.id, fromVersion, toVersion, changedFields.join(','), diffHash, authoredBy)
-    .execute();
-
-  // 2. Run classifier against previous version AND last notch baseline (salami cumulative)
-  const classification = await classifyChangeSet({
-    oldFields: prevFields,
-    newFields: nextFields,
-    baselineFields,
-    rubric,
-    llmClient,
-    cache,
-  });
-
-  // 3. Persist per-field classifications
-  for (const fr of classification.fieldResults) {
-    await sqlClient
-      .prepare(
-        `INSERT INTO classifications (id, change_set_id, diff_hash, field_name, verdict, reason, confidence, llm_called, model_id, salami_escalated, version)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
-      )
-      .bindParams(
-        genId('cls'),
-        csId,
-        fr.diffHash || diffHash,
-        fr.field,
-        fr.verdict,
-        fr.reason,
-        Number(fr.confidence ?? 1.0),
-        fr.llmCalled ? 1 : 0,
-        fr.llmCalled ? ALLOWED_MODEL : null,
-        fr.salamiEscalated ? 1 : 0
-      )
-      .execute();
-  }
-
-  // 4. Burn notch if MATERIAL and rounds remain (idempotent per round + optimistic locking)
-  let burnedRounds = Number(brief.burned_rounds);
-  const includedRounds = Number(brief.included_rounds);
-  let notchBurned = false;
-  let roundBurned = null;
-  let roundsExhausted = false;
-  let notchId = null;
-
-  if (classification.verdict === VERDICTS.MATERIAL) {
-    if (burnedRounds < includedRounds) {
-      const nextRound = burnedRounds + 1;
-      const existingRound = await sqlClient
-        .prepare(`SELECT id FROM notches WHERE brief_id = ? AND round_number = ?`)
-        .bindParams(brief.id, nextRound)
-        .execute();
-
-      if (!existingRound?.rows?.length) {
-        const upd = await sqlClient
-          .prepare(
-            `UPDATE briefs
-             SET burned_rounds = burned_rounds + 1,
-                 current_brief_version = ?,
-                 baseline_brief_version = ?,
-                 version = version + 1
-             WHERE id = ? AND version = ?`
-          )
-          .bindParams(toVersion, toVersion, brief.id, Number(brief.version))
-          .execute();
-
-        const affected = upd?.rows?.affectedRows ?? upd?.affectedRows ?? 0;
-        if (affected > 0) {
-          burnedRounds = nextRound;
-          roundBurned = nextRound;
-          notchBurned = true;
-          notchId = genId('nch');
-          await sqlClient
-            .prepare(
-              `INSERT INTO notches (id, brief_id, round_number, change_set_id, baseline_version, new_version, reason, notified_comment_id, version)
-               VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 1)`
-            )
-            .bindParams(
-              notchId,
-              brief.id,
-              nextRound,
-              csId,
-              Number(brief.baseline_brief_version),
-              toVersion,
-              classification.reason
-            )
-            .execute();
-        }
-      }
-    } else {
-      roundsExhausted = true;
-      await sqlClient
-        .prepare(
-          `UPDATE briefs SET current_brief_version = ?, version = version + 1 WHERE id = ? AND version = ?`
-        )
-        .bindParams(toVersion, brief.id, Number(brief.version))
-        .execute();
-    }
-  } else {
-    // COSMETIC or NEEDS_HUMAN_REVIEW: advance current_brief_version, keep baseline_brief_version intact for salami defence
-    await sqlClient
-      .prepare(
-        `UPDATE briefs SET current_brief_version = ?, version = version + 1 WHERE id = ? AND version = ?`
-      )
-      .bindParams(toVersion, brief.id, Number(brief.version))
-      .execute();
-  }
-
-  // 5. Post deduped Jira/JSM comment on MATERIAL (burned or exhausted) or NEEDS_HUMAN_REVIEW
-  let notification = { posted: false, skipped: true, reason: 'COSMETIC edit — no comment needed.' };
-  const shouldNotify =
-    (classification.verdict === VERDICTS.MATERIAL && (notchBurned || roundsExhausted)) ||
-    classification.verdict === VERDICTS.NEEDS_HUMAN_REVIEW;
-
-  if (shouldNotify && typeof notifyJira === 'function') {
-    const diffs = changedFields.map((f) => ({
-      field: f,
-      oldText: prevFields[f],
-      newText: nextFields[f],
-    }));
-    const dedupeKey = `${brief.id}:${diffHash.slice(0, 12)}:${classification.verdict}`;
-    notification = await notifyJira({
       issueKey,
-      verdict: classification.verdict,
-      roundBurned,
-      roundsExhausted,
+      campaignName,
+      agencyName,
       includedRounds,
-      burnedRounds,
-      fromVersion,
-      toVersion,
-      rubricVersion: rubric.rubricVersion,
-      reason: classification.reason,
-      diffs,
-      dedupeKey,
-    });
-    if (notchId && notification?.commentId) {
-      await sqlClient
-        .prepare(`UPDATE notches SET notified_comment_id = ?, version = version + 1 WHERE id = ?`)
-        .bindParams(String(notification.commentId), notchId)
-        .execute();
-    }
+      rubricId,
+      isDemo ? 1 : 0,
+      JSON.stringify(op)
+    ))
+  ) {
+    await execute(db, 'DELETE FROM rubric_snapshots WHERE id=?', rubricId);
+    return conflict();
   }
-
-  return {
-    ok: true,
-    idempotentReplay: false,
-    changeSetId: csId,
-    fromVersion,
-    toVersion,
-    changedFields,
-    verdict: classification.verdict,
-    reason: classification.reason,
-    confidence: classification.confidence,
-    llmCalled: classification.llmCalled,
-    salamiEscalated: classification.salamiEscalated,
-    notchBurned,
-    roundBurned,
-    roundsExhausted,
-    burnedRounds,
-    includedRounds,
-    roundsRemaining: Math.max(0, includedRounds - burnedRounds),
-    notification,
-  };
+  const brief = await ready(db, issueKey);
+  if (brief?.id !== briefId) return conflict();
+  return { ok: true, created: true, brief, rubricSnapshotId: rubricId };
 }
 
-export async function getBriefState(sqlClient, issueKey) {
-  const bRes = await sqlClient
-    .prepare(`SELECT * FROM briefs WHERE issue_key = ?`)
-    .bindParams(issueKey)
-    .execute();
-  const brief = bRes?.rows?.[0];
+// One reconstruction path for panel, notifications, and both history actions.
+export function snapshotDiff(from, to, changedFields) {
+  const names = changedFields ? changedFields.split(',').filter((f) => BRIEF_FIELDS.includes(f)) : BRIEF_FIELDS;
+  if (!from || !to) return names.map((field) => ({ field, unavailable: true }));
+  return names
+    .filter((f) => changedFields || from[f] !== to[f])
+    .map((field) => ({ field, oldText: from[field] ?? '', newText: to[field] ?? '' }));
+}
+
+export async function getBriefState(db, issueKey) {
+  const brief = await ready(db, issueKey);
   if (!brief) return null;
-
-  const [rubRes, verRes, notchRes, csRes, clsRes] = await Promise.all([
-    sqlClient
-      .prepare(`SELECT id, rubric_version, rubric_json, locked_at FROM rubric_snapshots WHERE id = ?`)
-      .bindParams(brief.rubric_snapshot_id)
-      .execute(),
-    sqlClient
-      .prepare(`SELECT * FROM brief_versions WHERE brief_id = ? ORDER BY brief_version DESC LIMIT 10`)
-      .bindParams(brief.id)
-      .execute(),
-    sqlClient
-      .prepare(
-        `SELECT n.*, cs.from_version, cs.to_version, cs.changed_fields
-         FROM notches n
-         LEFT JOIN change_sets cs ON cs.id = n.change_set_id
-         WHERE n.brief_id = ?
-         ORDER BY n.round_number ASC`
-      )
-      .bindParams(brief.id)
-      .execute(),
-    sqlClient
-      .prepare(`SELECT * FROM change_sets WHERE brief_id = ? ORDER BY to_version DESC LIMIT 10`)
-      .bindParams(brief.id)
-      .execute(),
-    sqlClient
-      .prepare(
-        `SELECT c.id, c.change_set_id, c.field_name, c.verdict, c.reason, c.confidence, c.llm_called, c.salami_escalated, c.created_at
-         FROM classifications c
-         JOIN change_sets cs ON cs.id = c.change_set_id
-         WHERE cs.brief_id = ?
-         ORDER BY c.created_at DESC LIMIT 20`
-      )
-      .bindParams(brief.id)
-      .execute(),
-  ]);
-
-  const rawVersions = verRes?.rows || [];
-  const versionMap = new Map(rawVersions.map((v) => [Number(v.brief_version), v]));
-  const versions = rawVersions.map((v) => {
-    const prev = versionMap.get(Number(v.brief_version) - 1);
-    if (!prev) {
-      return { ...v, diffs: [] };
-    }
-    const diffs = [];
+  const [rubricSnapshot, versions, changes, notches, recentClassifications, decisions, notifications] =
+    await Promise.all([
+      one(db, 'SELECT * FROM rubric_snapshots WHERE id=?', brief.rubric_snapshot_id),
+      rows(db, 'SELECT * FROM brief_versions WHERE brief_id=? ORDER BY brief_version DESC', brief.id),
+      rows(db, 'SELECT * FROM change_sets WHERE brief_id=? ORDER BY to_version DESC', brief.id),
+      rows(
+        db,
+        `SELECT n.*,cs.from_version,cs.to_version,cs.changed_fields,
+      prior.id AS prior_id, later.id AS later_id,
+      ${BRIEF_FIELDS.map((f) => `prior.${f} AS old_${f}, later.${f} AS new_${f}`).join(',')}
+      FROM notches n
+      LEFT JOIN change_sets cs ON cs.id=n.change_set_id AND cs.brief_id=n.brief_id
+      LEFT JOIN brief_versions prior ON prior.brief_id=n.brief_id AND prior.brief_version=cs.from_version
+      LEFT JOIN brief_versions later ON later.brief_id=n.brief_id AND later.brief_version=cs.to_version
+      WHERE n.brief_id=? ORDER BY n.round_number`,
+        brief.id
+      ),
+      rows(
+        db,
+        `SELECT c.* FROM classifications c JOIN change_sets cs ON cs.id=c.change_set_id WHERE cs.brief_id=? ORDER BY cs.to_version DESC`,
+        brief.id
+      ),
+      rows(db, 'SELECT * FROM review_decisions WHERE brief_id=? ORDER BY resolved_at DESC', brief.id),
+      rows(db, 'SELECT * FROM brief_notifications WHERE brief_id=?', brief.id),
+    ]);
+  const byVersion = new Map(versions.map((v) => [Number(v.brief_version), v]));
+  for (const v of versions) {
+    const prev = byVersion.get(Number(v.brief_version) - 1);
+    v.unavailable = Number(v.brief_version) > 1 && !prev;
+    v.diffs = prev ? snapshotDiff(prev, v) : [];
+  }
+  const diff = (cs) =>
+    snapshotDiff(byVersion.get(Number(cs.from_version)), byVersion.get(Number(cs.to_version)), cs.changed_fields);
+  for (const n of notches) {
+    const from = {},
+      to = {};
     for (const f of BRIEF_FIELDS) {
-      const oldVal = prev[f] ?? '';
-      const newVal = v[f] ?? '';
-      if (oldVal !== newVal) {
-        diffs.push({ field: f, oldText: oldVal, newText: newVal });
-      }
+      from[f] = n[`old_${f}`];
+      to[f] = n[`new_${f}`];
+      delete n[`old_${f}`];
+      delete n[`new_${f}`];
     }
-    return { ...v, diffs };
-  });
-
-  const notches = (notchRes?.rows || []).map((n) => {
-    const fromRow = versionMap.get(Number(n.from_version)) || {};
-    const toRow = versionMap.get(Number(n.to_version)) || {};
-    const changed = String(n.changed_fields || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const diffs = changed.map((f) => ({
-      field: f,
-      oldText: fromRow[f] ?? '',
-      newText: toRow[f] ?? '',
-    }));
-    return { ...n, diffs };
-  });
-
-  const recentClassifications = clsRes?.rows || [];
-  const changeSets = csRes?.rows || [];
-  const latestCs = changeSets[0] || null;
+    n.diffs = snapshotDiff(n.prior_id ? from : null, n.later_id ? to : null, n.changed_fields);
+  }
   let pendingHumanReview = null;
-  if (latestCs) {
-    const csCls = recentClassifications.filter((c) => c.change_set_id === latestCs.id);
-    const rev = csCls.find((c) => c.verdict === VERDICTS.NEEDS_HUMAN_REVIEW);
-    if (rev) {
-      const fromRow = versionMap.get(Number(latestCs.from_version)) || {};
-      const toRow = versionMap.get(Number(latestCs.to_version)) || {};
-      const changed = String(latestCs.changed_fields || '')
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
+  for (const cs of changes) {
+    const results = recentClassifications.filter((c) => c.change_set_id === cs.id);
+    const decision = decisions.find((d) => d.change_set_id === cs.id);
+    const notch = notches.find((n) => n.change_set_id === cs.id);
+    const primary =
+      results.find((c) => c.verdict === MATERIAL) || results.find((c) => c.verdict === REVIEW) || results[0];
+    cs.verdict = decision?.decision || (notch ? MATERIAL : primary?.verdict);
+    cs.diffs = diff(cs);
+    if (cs.verdict === REVIEW) {
       pendingHumanReview = {
-        changeSetId: latestCs.id,
-        fromVersion: Number(latestCs.from_version),
-        toVersion: Number(latestCs.to_version),
-        field: rev.field_name,
-        reason: rev.reason,
-        diffs: changed.map((f) => ({
-          field: f,
-          oldText: fromRow[f] ?? '',
-          newText: toRow[f] ?? '',
-        })),
+        changeSetId: cs.id,
+        fromVersion: Number(cs.from_version),
+        toVersion: Number(cs.to_version),
+        field: primary.field_name,
+        reason: primary.reason,
+        diffs: cs.diffs,
       };
     }
   }
-
+  const final = await head(db, issueKey);
+  if (!final || final.id !== brief.id || final.status !== 'ACTIVE' || final.version !== brief.version)
+    throw Error('Read conflict. Refresh.');
+  if (
+    Number(brief.burned_rounds) !== notches.length ||
+    notches.some(
+      (n, i) =>
+        Number(n.round_number) !== i + 1 ||
+        n.from_version == null ||
+        Number(n.new_version) !== Number(n.to_version)
+    ) ||
+    !rubricSnapshot ||
+    versions.some((v) => Number(v.brief_version) > Number(brief.current_brief_version))
+  )
+    throw Error('Ledger needs reconciliation');
+  const syncFailures = notifications
+    .filter((n) => n.delivery !== 'SENT')
+    .map((n) => ({ id: n.id, error: syncError }));
   return {
     brief,
-    rubricSnapshot: rubRes?.rows?.[0] || null,
+    rubricSnapshot,
     versions,
     notches,
     recentClassifications,
+    decisions,
+    changes,
     pendingHumanReview,
+    syncFailures,
   };
 }
 
-/**
- * Resolves a NEEDS_HUMAN_REVIEW change-set by human decision:
- * decision = 'COSMETIC' ("Accept as cosmetic") OR 'MATERIAL' ("Confirm material").
- * Persists the human decision in Forge SQL, burns 1 notch if MATERIAL (idempotent),
- * and posts a deduped Jira/JSM comment recording the decision.
- */
-export async function resolveHumanReview(
-  sqlClient,
-  { issueKey, changeSetId, decision, resolvedBy = 'human-reviewer', notifyJira = null }
-) {
-  const verdict = String(decision || '').toUpperCase();
-  if (verdict !== VERDICTS.COSMETIC && verdict !== VERDICTS.MATERIAL) {
-    return { ok: false, error: 'decision must be COSMETIC or MATERIAL.' };
-  }
-
-  const state = await getBriefState(sqlClient, issueKey);
-  if (!state || !state.brief) {
-    return { ok: false, error: `Brief not found for ${issueKey}.` };
-  }
-  const brief = state.brief;
-  const rubricVersion = state.rubricSnapshot?.rubric_version || '1.0.0';
-
-  const csRes = await sqlClient
-    .prepare(`SELECT * FROM change_sets WHERE id = ? AND brief_id = ?`)
-    .bindParams(changeSetId, brief.id)
-    .execute();
-  const cs = csRes?.rows?.[0];
-  if (!cs) {
-    return { ok: false, error: `Change-set ${changeSetId} not found for ${issueKey}.` };
-  }
-
-  const humanReason =
-    verdict === VERDICTS.COSMETIC
-      ? `Human reviewer (${resolvedBy}) accepted change-set as COSMETIC — no round burned.`
-      : `Human reviewer (${resolvedBy}) confirmed change-set as MATERIAL.`;
-
-  await sqlClient
-    .prepare(
-      `UPDATE classifications SET verdict = ?, reason = ?, confidence = 1.000, version = version + 1
-       WHERE change_set_id = ? AND verdict = 'NEEDS_HUMAN_REVIEW'`
+async function deliver(db, b, op, notify, params) {
+  if (!op.notice) return { posted: false, skipped: true };
+  try {
+    if (
+      !(await changed(
+        db,
+        `UPDATE brief_notifications SET delivery='SENDING' WHERE id=? AND delivery='READY'
+      AND EXISTS (SELECT 1 FROM briefs WHERE id=? AND status<>'RESETTING')`,
+        op.notice,
+        b.id
+      ))
     )
-    .bindParams(verdict, humanReason, changeSetId)
-    .execute();
-
-  let burnedRounds = Number(brief.burned_rounds);
-  const includedRounds = Number(brief.included_rounds);
-  let notchBurned = false;
-  let roundBurned = null;
-  let roundsExhausted = false;
-  let notchId = null;
-
-  if (verdict === VERDICTS.MATERIAL) {
-    const existingForCs = await sqlClient
-      .prepare(`SELECT id, round_number FROM notches WHERE change_set_id = ?`)
-      .bindParams(changeSetId)
-      .execute();
-
-    if (existingForCs?.rows?.length > 0) {
-      roundBurned = Number(existingForCs.rows[0].round_number);
-    } else if (burnedRounds < includedRounds) {
-      const nextRound = burnedRounds + 1;
-      const upd = await sqlClient
-        .prepare(
-          `UPDATE briefs
-           SET burned_rounds = burned_rounds + 1,
-               baseline_brief_version = ?,
-               version = version + 1
-           WHERE id = ? AND version = ?`
-        )
-        .bindParams(Number(cs.to_version), brief.id, Number(brief.version))
-        .execute();
-      const affected = upd?.rows?.affectedRows ?? upd?.affectedRows ?? 0;
-      if (affected > 0) {
-        burnedRounds = nextRound;
-        roundBurned = nextRound;
-        notchBurned = true;
-        notchId = genId('nch');
-        await sqlClient
-          .prepare(
-            `INSERT INTO notches (id, brief_id, round_number, change_set_id, baseline_version, new_version, reason, notified_comment_id, version)
-             VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 1)`
-          )
-          .bindParams(
-            notchId,
-            brief.id,
-            nextRound,
-            changeSetId,
-            Number(brief.baseline_brief_version),
-            Number(cs.to_version),
-            humanReason
-          )
-          .execute();
-      }
-    } else {
-      roundsExhausted = true;
-    }
+      return { posted: false, error: syncError };
+    const res = await notify({ ...params, dedupeKey: op.notice });
+    if (!res?.posted || !/^\d+$/.test(String(res.commentId))) throw Error('Notification failed');
+    if (
+      !(await changed(
+        db,
+        `UPDATE brief_notifications SET delivery='SENT',comment_id=? WHERE id=?`,
+        String(res.commentId),
+        op.notice
+      ))
+    )
+      throw Error('Receipt missing');
+    return { posted: true, commentId: String(res.commentId) };
+  } catch {
+    // Never silently retry an ambiguous remote POST or scan others' comments.
+    await execute(
+      db,
+      `UPDATE brief_notifications SET delivery='FAILED' WHERE id=? AND delivery='SENDING'`,
+      op.notice
+    ).catch(() => {});
+    return { posted: false, error: syncError };
   }
+}
 
-  let notification = { posted: false, skipped: true };
-  if (typeof notifyJira === 'function') {
-    const [fromVerRes, toVerRes] = await Promise.all([
-      sqlClient
-        .prepare(`SELECT * FROM brief_versions WHERE brief_id = ? AND brief_version = ?`)
-        .bindParams(brief.id, Number(cs.from_version))
-        .execute(),
-      sqlClient
-        .prepare(`SELECT * FROM brief_versions WHERE brief_id = ? AND brief_version = ?`)
-        .bindParams(brief.id, Number(cs.to_version))
-        .execute(),
-    ]);
-    const fromRow = fromVerRes?.rows?.[0] || {};
-    const toRow = toVerRes?.rows?.[0] || {};
-    const changed = String(cs.changed_fields || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const diffs = changed.map((f) => ({
-      field: f,
-      oldText: fromRow[f] ?? '',
-      newText: toRow[f] ?? '',
-    }));
-    const dedupeKey = `${brief.id}:${changeSetId}:HUMAN_${verdict}`;
-    notification = await notifyJira({
-      issueKey,
-      verdict,
-      roundBurned,
-      roundsExhausted,
-      includedRounds,
-      burnedRounds,
-      fromVersion: Number(cs.from_version),
-      toVersion: Number(cs.to_version),
-      rubricVersion,
-      reason: humanReason,
-      diffs,
-      dedupeKey,
-    });
-    if (notchId && notification?.commentId) {
-      await sqlClient
-        .prepare(`UPDATE notches SET notified_comment_id = ?, version = version + 1 WHERE id = ?`)
-        .bindParams(String(notification.commentId), notchId)
-        .execute();
-    }
+async function commit(db, state, op, result, notifyJira, diffs) {
+  const b = state.brief;
+  const includedRounds = Number(b.included_rounds);
+  const burns = result.verdict === MATERIAL;
+  if (burns && state.notches.length >= includedRounds) return exhausted();
+  op.count = state.notches.length + Number(burns);
+  op.baseline = Number(b.baseline_brief_version);
+  if (burns) {
+    if (result.toVersion <= op.baseline) return conflict();
+    op.notch = { id: id(), cs: result.changeSetId, previous: op.baseline, reason: result.reason };
+    op.baseline = result.toVersion;
   }
+  if (notifyJira && (result.verdict !== COSMETIC || op.decision)) op.notice = id();
+  if (
+    !(await changed(
+      db,
+      `UPDATE briefs SET version=version+1,status='WRITING',pending_op=?
+    WHERE id=? AND version=? AND status='ACTIVE' AND pending_op IS NULL`,
+      JSON.stringify(op),
+      b.id,
+      b.version
+    ))
+  )
+    return conflict();
+  await persist(db, { ...b, pending_op: JSON.stringify(op), version: Number(b.version) + 1 });
+  const summary = {
+    ...result,
+    issueKey: b.issue_key,
+    notchBurned: burns,
+    roundBurned: burns ? op.count : null,
+    includedRounds,
+    burnedRounds: op.count,
+    roundsRemaining: includedRounds - op.count,
+  };
+  const notification = await deliver(db, b, op, notifyJira, {
+    ...summary,
+    diffs,
+    rubricVersion: state.rubricSnapshot.rubric_version,
+  });
+  return { ok: true, ...summary, notification };
+}
 
+export async function submitBriefChangeSet(
+  db,
+  {
+    issueKey,
+    expectedVersion,
+    expectedBriefId,
+    updatedFields,
+    requestId,
+    authoredBy,
+    llmClient = null,
+    cache = new Map(),
+    notifyJira,
+  }
+) {
+  if (
+    !authoredBy ||
+    !Number.isSafeInteger(expectedVersion) ||
+    !validFields(updatedFields) ||
+    typeof requestId !== 'string' ||
+    !/^[\w:-]{1,128}$/.test(requestId)
+  )
+    return fail('INVALID', 'Required: valid request ID, version and brief fields.');
+  const state = await getBriefState(db, issueKey);
+  if (!state) return fail('MISSING', 'Kickoff required.');
+  const b = state.brief;
+  if (expectedBriefId !== undefined && b.id !== expectedBriefId) return conflict();
+  const csId = digest(b.id, authoredBy, expectedVersion, requestId);
+  const hash = digest(BRIEF_FIELDS.map((k) => updatedFields[k] ?? null));
+  const same = state.changes.find((c) => c.id === csId);
+  if (same)
+    return same.diff_hash === hash
+      ? {
+          ok: true,
+          idempotentReplay: true,
+          changeSetId: csId,
+          verdict: same.verdict,
+          reason: 'Already committed.',
+          toVersion: Number(same.to_version),
+          notchBurned: false,
+        }
+      : conflict();
+  if (expectedVersion !== Number(b.version)) return conflict();
+  if (state.pendingHumanReview) return fail('PENDING_REVIEW', 'Resolve the pending review before editing.');
+  const from = Number(b.current_brief_version);
+  const current = state.versions.find((v) => Number(v.brief_version) === from);
+  const base = state.versions.find((v) => Number(v.brief_version) === Number(b.baseline_brief_version));
+  if (!current || !base) return fail('INCOMPLETE', 'A required snapshot is unavailable.');
+  const oldFields = fieldsOf(current),
+    newFields = { ...oldFields, ...updatedFields };
+  const diffs = snapshotDiff(oldFields, newFields);
+  if (!diffs.length) return { ok: true, noChange: true, notchBurned: false, verdict: COSMETIC };
+  const classification = await classifyChangeSet({
+    oldFields,
+    newFields,
+    baselineFields: fieldsOf(base),
+    rubric: JSON.parse(state.rubricSnapshot.rubric_json),
+    llmClient,
+    cache,
+  });
+  const { fieldResults, ...result } = classification;
+  const changedFields = diffs.map((d) => d.field);
+  const op = {
+    current: from + 1,
+    snapshot: { id: id(), fields: newFields, author: authoredBy },
+    cs: {
+      id: csId,
+      from,
+      hash,
+      changed: changedFields.join(','),
+      results: fieldResults.map((r) => ({ ...r, id: id() })),
+    },
+  };
+  return commit(
+    db,
+    state,
+    op,
+    { ...result, changeSetId: csId, fromVersion: from, toVersion: op.current, changedFields },
+    notifyJira,
+    diffs
+  );
+}
+
+export async function resolveHumanReview(
+  db,
+  { issueKey, expectedVersion, changeSetId, decision, resolvedBy, notifyJira }
+) {
+  if (!resolvedBy || ![MATERIAL, COSMETIC].includes(decision)) return fail('INVALID', 'Invalid review.');
+  const state = await getBriefState(db, issueKey);
+  const p = state?.pendingHumanReview;
+  if (
+    !p ||
+    p.changeSetId !== changeSetId ||
+    expectedVersion !== Number(state.brief.version) ||
+    p.toVersion !== Number(state.brief.current_brief_version) ||
+    p.diffs.some((d) => d.unavailable)
+  )
+    return conflict();
+  return commit(
+    db,
+    state,
+    { current: p.toVersion, decision: { cs: changeSetId, actor: resolvedBy, verdict: decision } },
+    {
+      changeSetId,
+      fromVersion: p.fromVersion,
+      toVersion: p.toVersion,
+      verdict: decision,
+      reason: `Human reviewer confirmed ${decision}.`,
+    },
+    notifyJira,
+    p.diffs
+  );
+}
+
+// A failed reset remains fenced. Only an authorized, confirmed retry can finish it.
+export async function resetBriefDemo(db, issueKey, cleanup) {
+  const b = await head(db, issueKey);
+  if (!b || Number(b.is_demo) !== 1) return fail('NOT_DEMO', 'Only explicitly seeded demos can be reset.');
+  if (
+    b.status !== 'RESETTING' &&
+    !(await changed(
+      db,
+      `UPDATE briefs SET status='RESETTING',version=version+1
+    WHERE id=? AND version=? AND is_demo=1 AND status='ACTIVE'`,
+      b.id,
+      b.version
+    ))
+  )
+    return conflict();
+  const notices = await rows(db, 'SELECT delivery,comment_id FROM brief_notifications WHERE brief_id=?', b.id);
+  if (notices.some((n) => n.delivery === 'SENDING'))
+    return fail('SYNC_BUSY', 'A comment is being sent. Retry reset later.');
+  const ids = notices.filter((n) => n.delivery === 'SENT' && n.comment_id).map((n) => String(n.comment_id));
+  const result = await cleanup(issueKey, ids);
+  if (!result || result.error || !Number.isInteger(result.deletedCount))
+    return fail('CLEANUP', 'Comment cleanup incomplete; retry reset.');
+  await execute(
+    db,
+    'DELETE FROM classifications WHERE change_set_id IN (SELECT id FROM change_sets WHERE brief_id=?)',
+    b.id
+  );
+  for (const table of ['review_decisions', 'notches', 'brief_versions', 'change_sets', 'brief_notifications']) {
+    await execute(db, `DELETE FROM ${table} WHERE brief_id=?`, b.id);
+  }
+  await execute(db, 'DELETE FROM rubric_snapshots WHERE id=?', b.rubric_snapshot_id);
+  if (!(await changed(db, `DELETE FROM briefs WHERE id=? AND is_demo=1 AND status='RESETTING'`, b.id)))
+    return conflict();
   return {
     ok: true,
     issueKey,
-    changeSetId,
-    verdict,
-    reason: humanReason,
-    notchBurned,
-    roundBurned,
-    roundsExhausted,
-    burnedRounds,
-    includedRounds,
-    roundsRemaining: Math.max(0, includedRounds - burnedRounds),
-    notification,
+    deletedCount: result.deletedCount,
+    message: `Demo reset on ${issueKey}. ${result.deletedCount} Jira comment(s) deleted; missing comments skipped.`,
   };
-}
-
-/**
- * Resets a demo brief cleanly from Forge SQL so Seed Demo is idempotent and repeatable.
- */
-export async function resetBriefDemo(sqlClient, issueKey) {
-  const bRes = await sqlClient
-    .prepare(`SELECT id, rubric_snapshot_id FROM briefs WHERE issue_key = ?`)
-    .bindParams(issueKey)
-    .execute();
-  const brief = bRes?.rows?.[0];
-  if (!brief) {
-    return { ok: true, existed: false, issueKey };
-  }
-
-  const csRes = await sqlClient
-    .prepare(`SELECT id FROM change_sets WHERE brief_id = ?`)
-    .bindParams(brief.id)
-    .execute();
-  for (const row of csRes?.rows || []) {
-    await sqlClient.prepare(`DELETE FROM classifications WHERE change_set_id = ?`).bindParams(row.id).execute();
-  }
-  await sqlClient.prepare(`DELETE FROM notches WHERE brief_id = ?`).bindParams(brief.id).execute();
-  await sqlClient.prepare(`DELETE FROM change_sets WHERE brief_id = ?`).bindParams(brief.id).execute();
-  await sqlClient.prepare(`DELETE FROM brief_versions WHERE brief_id = ?`).bindParams(brief.id).execute();
-  await sqlClient.prepare(`DELETE FROM briefs WHERE id = ?`).bindParams(brief.id).execute();
-  if (brief.rubric_snapshot_id) {
-    await sqlClient
-      .prepare(`DELETE FROM rubric_snapshots WHERE id = ?`)
-      .bindParams(brief.rubric_snapshot_id)
-      .execute();
-  }
-  return { ok: true, existed: true, issueKey };
 }

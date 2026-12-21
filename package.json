@@ -4,7 +4,7 @@
   "private": true,
   "description": "Notchcard — Revision round tracker and materiality classifier for marketing teams and creative agencies on Atlassian Forge.",
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {
     "@forge/api": "^6.0.0",

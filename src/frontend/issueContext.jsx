@@ -2,20 +2,39 @@ import React, { useEffect, useState } from 'react';
 import ForgeReconciler, {
   Badge,
   Box,
+  Button,
   Inline,
   Lozenge,
   SectionMessage,
   Stack,
   Text,
 } from '@forge/react';
-import { invoke } from '@forge/bridge';
+import { invoke } from './invoke.jsx';
 
 const IssueContextApp = () => {
   const [data, setData] = useState(null);
 
-  useEffect(() => {
-    invoke('getIssueCard').then(setData);
-  }, []);
+  const [error, setError] = useState(null);
+
+  const load = async () => {
+    setError(null);
+    try {
+      setData(await invoke('getIssueCard'));
+    } catch (err) {
+      setError(err?.message || 'Check your connection and try again.');
+    }
+  };
+
+  useEffect(() => { load(); }, []);
+
+  if (error) {
+    return (
+      <SectionMessage title="Could not load Notchcard" appearance="error">
+        <Text>{error}</Text>
+        <Button onClick={load}>Refresh</Button>
+      </SectionMessage>
+    );
+  }
 
   if (!data) {
     return <Text>Loading Notchcard...</Text>;
@@ -62,7 +81,7 @@ const IssueContextApp = () => {
         </Inline>
         {pending && (
           <SectionMessage title="REVIEW pending" appearance="warning">
-            <Text>{`NEEDS_HUMAN_REVIEW on ${pending.field} (Brief v${pending.fromVersion} -> v${pending.toVersion}). Open the Notchcard panel to resolve.`}</Text>
+            <Text>{`NEEDS_HUMAN_REVIEW on ${pending.field} (Brief v${pending.fromVersion} -> v${pending.toVersion}). The assignee or a project admin can resolve this in the Notchcard panel.`}</Text>
           </SectionMessage>
         )}
       </Stack>

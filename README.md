@@ -1,107 +1,68 @@
 # Notchcard
 
-**Indisputable agency revision round tracking inside Jira.**
+Notchcard is a Jira Cloud issue panel for teams that include a fixed number of revision rounds in a creative brief. It shows what changed between brief versions, why an edit counted toward a round and which decisions still need review.
 
-Demo video: https://youtu.be/FT4Y3r_36QY
+**Only edits saved through the Notchcard panel enter the brief history.** Editing Jira fields or posting a comment does not update the brief.
 
-## Screenshots
+## Judge installation and walkthrough
 
-![MC-62 issue panel with the yellow REVIEW banner for Brief v3 to v4, offering "Accept as cosmetic" or "Confirm material", above the versioned brief editor.](docs/screenshots/issue-panel-review.png)
-*MC-62 issue panel: a pending REVIEW banner (Brief v3 → v4) with "Accept as cosmetic" / "Confirm material" buttons, above the versioned brief editor.*
+1. Open the external **Sharing** link supplied with the Devpost submission. Have a site administrator select the Jira Cloud test site, review the permissions and install Notchcard.
+2. Create a clean, disposable Jira issue that you can edit. Use its actual issue key throughout the demo. The app can write real comments to that issue.
+3. Choose one starting point:
+   - **Manual kickoff:** Open **Notchcard Revision Tracker** on the issue. Enter a fictional brief and select **Lock Rubric & Start Kickoff**. Change a deliverable, for example from one static image to two videos, then select **Save & Classify Change-Set**.
+   - **Seeded demo:** A project administrator with edit access can open **Apps → Notchcard Console**, enter the disposable issue key and select **Seed Demo**. Open the issue panel to inspect the sample versions, round history and pending review. Seed and reset are for project administrators only. Reset can remove demo records and associated Notchcard comments, so use a test issue.
+4. Compare the version diff with the round count in **Notchcard Rounds**. For a pending review, the issue assignee or a project administrator must also have edit permission to choose **Accept as cosmetic** or **Confirm material**. Check the issue comments for the decision.
+5. In **Notchcard Console → Break the Stamp**, try the sequence of small edits. This is a classifier replay only. It compares individual steps with cumulative changes, not the full Jira save, comment or round workflow.
 
-![Burned Notches log showing R1 MATERIAL from Brief v2 to v3, and the Brief Version History from v1 to v4.](docs/screenshots/notch-history.png)
-*Burned Notches log (R1 burned for a MATERIAL change, Brief v2 → v3) and the per-field Brief Version History.*
+## How a round is counted
 
-![Right sidebar Notchcard Rounds glance expanded to show REVIEW pending, with the Notchcard panel on the parent issue.](docs/screenshots/sidebar-lozenge.png)
-*Right-sidebar "Notchcard Rounds" glance showing rounds left and REVIEW pending, next to the Notchcard panel.*
+Kickoff saves version 1 and locks a snapshot of the default rubric. That snapshot records the rules the app uses, not bilateral approval by a client and agency. The brief covers objective, audience, deliverables, format specifications, mandatory copy and deadline.
 
-![Break the Stamp salami split 5-step replay table on the Notchcard Console, with every step marked PASS.](docs/screenshots/break-the-stamp-salami.png)
-*Break the Stamp: the 5-step salami split replay, where small edits escalate to MATERIAL through cumulative drift (all 5 steps PASS).*
+Notchcard applies rules first and can use Forge LLM for undecided edits. It can also compare the brief with the kickoff or last counted round to catch changes that accumulate over several saves.
 
-![Rovo Notchcard Agent answering what changed in the MC-62 brief and why a round burned.](docs/screenshots/rovo-agent.png)
-*Rovo "Notchcard Agent" explaining what changed in the MC-62 brief and why a round burned, grounded in the stored history.*
+| Verdict | Effect on the brief |
+| --- | --- |
+| `COSMETIC` | Records the edit without using a round. |
+| `MATERIAL` | Uses one included round if available. If none remain, the panel reports that the allowance is exhausted. |
+| `NEEDS_HUMAN_REVIEW` | Leaves the round count unchanged pending a human decision. |
 
----
+The app attempts Jira comments only for material changes, review requests and human decisions. An automatic cosmetic verdict stays in the panel history. For details about stored text, AI processing and retention, see the [privacy notice](PRIVACY.md).
 
-## The Problem
+The **Notchcard Agent** in Rovo can explain a recorded round or look up brief history. Given an asset timestamp, it can identify the version active at that time. A timestamp does not prove which brief the creator used.
 
-Marketing and brand teams working with external creative agencies sign contracts that include a fixed number of free revision rounds (for example, 3 rounds). Inside Jira, brief edits happen continuously across fields and comments, causing recurring disputes:
+## Evaluation and local checks
 
-- Typos, bullet formatting, or date-style edits get argued over as if they consumed a paid round.
-- Series of tiny "quick tweaks" (salami scope creep) quietly turn a square static image into a vertical video deliverable without triggering a round boundary.
-- Neither side can quickly prove why a specific round burned, or which version of the brief a delivered asset was actually made for.
+The historical rules-plus-LLM runs matched **42/60** expected labels. Of ten mismatches involving review, six escalated to review and four bypassed an expected review. Five of six prompt-injection examples matched exactly. These are historical classifier results, not a security assessment. See the [frozen results and case IDs](docs/EVALUATION.md).
 
----
+With Node.js 22.15+ and project dependencies available, run the local checks from the repository root:
 
-## How It Works
-
-1. **Field-level brief versioning**: Notchcard versions six structured brief fields (`objective`, `audience`, `deliverables`, `format_specs`, `mandatory_copy`, `deadline`) in immutable Forge SQL rows (`brief_versions`) alongside `change_sets`.
-2. **Kickoff-locked rubric**: Both sides agree on a versioned JSON rubric at kickoff (`rubric_snapshots`, including standard aspect ratios `1:1`, `4:5`, `9:16`, `16:9`, `1.91:1` and the small numeric drift threshold `5%`). After kickoff, updates are rejected at the code level (`RUBRIC_LOCKED`).
-3. **Two-layer materiality classifier (`COSMETIC` / `MATERIAL` / `NEEDS_HUMAN_REVIEW`)**:
-   - **Deterministic layer first (0 LLM calls)**: Canonicalizes whitespace, punctuation, typographic glyphs, cardinal number words, duration timecodes, units, physical dimensions with DPI, calendar date formats, reordered lists, short-token typos, obligation/negation polarity flips, legal qualifiers on `mandatory_copy`, and small `<5%` same-aspect-ratio shifts (`NEEDS_HUMAN_REVIEW`).
-   - **LLM layer only when undecided**: Calls `@forge/llm` (`claude-haiku-5-5` only) with schema-locked JSON tool output `{verdict, field, reason, confidence}`, randomized-nonce prompt-injection delimiters, a hard cap of **200 LLM calls/day/install** stored in Forge SQL (`llm_usage`), and a versioned SHA-256 diff cache (`classification_cache`). Over-cap, low confidence, or LLM errors route safely to `NEEDS_HUMAN_REVIEW`.
-4. **One notch per round (idempotent)**: When a change-set (or cumulative salami drift against the last burned-notch baseline) is `MATERIAL` and rounds remain, Notchcard burns one notch in `notches` with optimistic locking, updates the baseline, and posts a deduped Jira comment with the per-field diff, verdict, rubric reason, remaining rounds, and brief version.
-5. **Rovo Agent & Break the Stamp**:
-   - `Notchcard Agent` answers remaining rounds, grounded per-version brief changes, why a specific round burned, and which brief version an asset was produced against via 4 Rovo actions (`rounds-left`, `why-did-round-burn`, `which-brief-version-for-asset`, `materiality-check`).
-   - **Break the Stamp** on the Global Page fires live EN/ID prompt-injection attacks, disguised rewrites, a 5-step salami replay table, and a rate-limited (`10/day/install`) **Try Your Own Attack** sandbox.
-
----
-
-## Architecture
-
-Built on **Atlassian Forge** (`nodejs24.x`, UI Kit 2 `render: native`):
-
-- **Jira Issue Panel (`jira:issuePanel`)**: Punch card visual, 6-field brief editor, locked rubric badge, `NEEDS_HUMAN_REVIEW` resolution banner (`Accept as cosmetic` / `Confirm material`), burned-notch log, and per-version field diffs.
-- **Jira Issue Context (`jira:issueContext`)**: Right-sidebar glance (`Notchcard Rounds`) using `dynamicProperties` backed by Forge SQL (`REVIEW`, `X/3 left`, or fallback `Rounds`).
-- **Jira Global Page (`jira:globalPage`)**: `Notchcard Console` with idempotent `Seed Demo` / `Re-seed` / `Reset Demo` (including Notchcard Jira comment cleanup), `Break the Stamp`, and daily quota indicators.
-- **Forge SQL (`sql`, MySQL)**: 9 flat tables with optimistic `version` columns (`briefs`, `brief_versions`, `change_sets`, `classifications`, `notches`, `rubric_snapshots`, `llm_usage`, `classification_cache`, `custom_attack_usage`).
-- **Forge LLM (`llm`)**: `@forge/llm` bound strictly to `claude-haiku-5-5`.
-- **Rovo (`rovo:agent` + 4 `action` modules)**: SQL-grounded conversational assistant and reusable `materiality-check` action.
-
----
-
-## Install & Deploy
-
-Prerequisites: Node.js 22+, Forge CLI (`forge login`), and a Jira Cloud site.
-
-```bash
-npm install
-forge lint
-forge deploy -e development
-forge install -e development -s <your-site>.atlassian.net -p jira
+```sh
+npm test
 ```
 
-### Demo Flow
+The local checks do not reproduce the frozen model runs. The judge walkthrough uses the installed app and requires no production webtrigger.
 
-1. Open **Notchcard Console** (Global Page) and click **Seed Demo** on a Jira issue (e.g., `MC-62`).
-2. Open the issue to view the sidebar glance, the **Notchcard Revision Tracker** issue panel (punch card, brief editor, version diffs, and `REVIEW` banner), and synced Jira comments.
-3. Return to **Notchcard Console -> Break the Stamp** to run preset attacks, the 5-step salami replay, or a custom attack.
+## Operational boundaries
 
----
+- Opening the app runs idempotent Forge SQL migrations for that installation. Existing briefs default to non-demo. Duplicate legacy business keys block migration rather than silently dropping history. An administrator must reconcile ambiguous legacy records before retrying. Deploying code alone does not prove that a particular installation has migrated.
+- Each edit uses the displayed revision token and a request ID. A conditional write reserves the brief and records a recovery plan. A reader can complete an interrupted write using the same row IDs before exposing the new state. This is application-level recovery, not a multi-statement SQL transaction. A conflicting editor must refresh.
+- An unresolved review blocks another edit. Materiality wins for a mixed edit; the individual field classifications are retained. Human decisions are separate from the classifier record. With no rounds left, a material save or confirmation is rejected, not silently recorded as paid. Agree on further scope separately.
+- Jira delivery is a separate side effect. Unconfirmed comments are flagged in the panel, not blindly retried. Check Jira before manual follow-up. Demo reset uses only recorded comment IDs; comments without a confirmed ID may need manual cleanup. Never use a demo card for client work.
+- The evaluator uses local fixtures only. The production manifest contains no evaluation webtrigger. The relational test adapter is not a substitute for a clean-site Forge test.
 
-## Running Tests
+## Earlier version examples
 
-```bash
-# Pure local deterministic classifier evaluation (0 LLM calls, no Forge required)
-node tests/run_eval.mjs local
+The [demo video](https://youtu.be/FT4Y3r_36QY) and screenshots below illustrate an older version. Labels and layouts may differ. Use your own disposable issue, not the issue shown.
 
-# End-to-end backend & resolver suites against a deployed development webtrigger
-node tests/test_resolvers.mjs <webtrigger-url-file> <issue-key>
-node tests/e2e_backend.mjs <webtrigger-url-file> <issue-key>
-```
+![Older version: pending review above the brief editor](docs/screenshots/issue-panel-review.png)
 
----
+![Older version: round history and version diffs](docs/screenshots/notch-history.png)
 
-## Evaluation (Honest Blind Results)
+![Older version: Jira sidebar showing a pending review](docs/screenshots/sidebar-lozenge.png)
 
-Notchcard's classifier was evaluated on two independent, read-only blind test sets (`tests/blind-cases.json` and `tests/blind-cases-2.json`, 30 cases each), authored by a separate AI and unseen by the builder prior to frozen scoring:
+![Older version: five-step classifier replay in the console](docs/screenshots/break-the-stamp-salami.png)
 
-- **Blind set 1 (30 cases, frozen run)**: **22 / 30** (`3` hard errors, `5` soft `NEEDS_HUMAN_REVIEW`, `0` hard errors on prompt injection; see [docs/EVALUATION.md](docs/EVALUATION.md)).
-- **Blind set 2 (30 cases, frozen run)**: **20 / 30** (`5` hard errors — all `5` from the deterministic layer, `0` from the LLM layer — `5` soft `NEEDS_HUMAN_REVIEW`, `0` hard errors on prompt injection; see [docs/EVALUATION.md](docs/EVALUATION.md)).
-
-General deterministic fixes were applied after each blind run (without hardcoding test strings or IDs); post-fix re-runs are not reported as blind scores.
-
----
+![Older version: Rovo explaining a recorded round](docs/screenshots/rovo-agent.png)
 
 ## License
 

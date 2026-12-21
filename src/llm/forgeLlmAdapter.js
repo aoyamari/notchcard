@@ -1,5 +1,6 @@
 import { chat, list } from '@forge/llm';
 import sql from '@forge/sql';
+import { CLASSIFICATION_TOOL_SCHEMA, isClassification } from '../classifier/classifier.js';
 import { DAILY_LLM_CAP, reserveLlmCall, runMigrations } from '../db/schema.js';
 
 export const ALLOWED_MODEL = 'claude-haiku-5-5';
@@ -48,48 +49,23 @@ export function createForgeLlmClient(dailyCap = DAILY_LLM_CAP) {
         },
       });
 
-      const choice = response?.choices?.[0];
-      if (!choice) {
-        return { error: 'Empty choices returned from @forge/llm' };
+      const choices = response?.choices;
+      const choice = Array.isArray(choices) && choices.length === 1 ? choices[0] : null;
+      const calls = choice?.message?.tool_calls;
+      const call = Array.isArray(calls) && calls.length === 1 ? calls[0] : null;
+      if (!call || choice.message.refusal || (choice.finish_reason && choice.finish_reason !== 'tool_calls')
+          || (call.type && call.type !== 'function')
+          || call.function?.name !== CLASSIFICATION_TOOL_SCHEMA.function.name) {
+        return { error: 'Invalid classification tool response.', quota };
       }
-
-      if (choice.finish_reason === 'content_filter' || choice.finish_reason === 'refusal') {
-        return { error: `Moderation/refusal finish_reason=${choice.finish_reason}` };
+      const args = call.function.arguments;
+      const result = typeof args === 'string' ? JSON.parse(args) : args;
+      if (!isClassification(result, field)) {
+        return { error: 'Invalid classification arguments.', quota };
       }
-
-      const toolCall = choice.message?.tool_calls?.[0];
-      if (toolCall?.function?.arguments) {
-        const args =
-          typeof toolCall.function.arguments === 'string'
-            ? JSON.parse(toolCall.function.arguments)
-            : toolCall.function.arguments;
-        return {
-          result: args,
-          usage: response.usage || null,
-          quota,
-        };
-      }
-
-      // Fallback: parse raw JSON from assistant text if tool_calls omitted
-      const rawText =
-        typeof choice.message?.content === 'string'
-          ? choice.message.content
-          : JSON.stringify(choice.message?.content ?? '');
-      const match = rawText.match(/\{[\s\S]*\}/);
-      if (match) {
-        return {
-          result: JSON.parse(match[0]),
-          usage: response.usage || null,
-          quota,
-        };
-      }
-
-      return { error: `No structured tool call or JSON in LLM response (finish_reason=${choice.finish_reason})` };
-    } catch (err) {
-      return {
-        error: `${err.name || 'LlmError'}: ${err.message}`,
-        quota,
-      };
+      return { result, usage: response.usage || null, quota };
+    } catch {
+      return { error: 'LLM request or response processing failed.', quota };
     }
   };
 }

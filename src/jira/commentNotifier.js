@@ -89,88 +89,47 @@ export function buildNotificationAdf({
   return { type: 'doc', version: 1, content };
 }
 
-/**
- * Checks recent comments on the issue for an existing Notchcard dedupe key so we never spam duplicates.
- */
-async function findExistingCommentByDedupeKey(issueKey, dedupeKey) {
-  const res = await api
-    .asApp()
-    .requestJira(route`/rest/api/3/issue/${issueKey}/comment?orderBy=-created&maxResults=20`, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-    });
-  if (!res.ok) return null;
-  const data = await res.json();
-  const comments = data?.comments || [];
-  for (const c of comments) {
-    const raw = JSON.stringify(c.body || '');
-    if (raw.includes(`Notchcard-Key: ${dedupeKey}`)) {
-      return c.id;
-    }
-  }
-  return null;
+function isCommentId(id) {
+  return (typeof id === 'string' && /^[0-9]+$/.test(id)) || (Number.isSafeInteger(id) && id > 0);
 }
 
-/**
- * Posts a deduped Jira/JSM comment when a notch burns or when NEEDS_HUMAN_REVIEW occurs.
- */
-export async function postNotchcardComment(params) {
-  const { issueKey, dedupeKey } = params;
-  if (!issueKey) return { posted: false, skipped: true, reason: 'Missing issueKey' };
-
-  const existingId = await findExistingCommentByDedupeKey(issueKey, dedupeKey);
-  if (existingId) {
-    return { posted: false, deduped: true, commentId: String(existingId) };
+// The caller owns notification deduplication; comment text is not proof of ownership.
+export async function postNotchcardComment(params, client = api) {
+  const failure = { posted: false, error: 'Could not post Jira comment.' };
+  try {
+    if (!params?.issueKey) return failure;
+    const body = buildNotificationAdf(params);
+    const response = await client.asApp().requestJira(route`/rest/api/3/issue/${params.issueKey}/comment`, {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ body }),
+    });
+    if (!response.ok) return failure;
+    const { id } = await response.json();
+    if (!isCommentId(id)) return failure;
+    return { posted: true, deduped: false, commentId: String(id) };
+  } catch {
+    return failure;
   }
-
-  const body = buildNotificationAdf(params);
-  const res = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/comment`, {
-    method: 'POST',
-    headers: {
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ body }),
-  });
-
-  const text = await res.text();
-  if (!res.ok) {
-    return { posted: false, status: res.status, error: text.slice(0, 300) };
-  }
-  const parsed = JSON.parse(text);
-  return { posted: true, deduped: false, commentId: String(parsed.id) };
 }
 
-/**
- * Deletes all Notchcard-authored comments (tagged with `Notchcard-Key:`) on a Jira issue.
- * Called during Reset Demo so stale comments never drift out of sync with Forge SQL state.
- */
-export async function deleteNotchcardComments(issueKey) {
-  if (!issueKey) return { deletedCount: 0, deletedIds: [] };
-  const res = await api
-    .asApp()
-    .requestJira(route`/rest/api/3/issue/${issueKey}/comment?maxResults=100`, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-    });
-  if (!res.ok) {
-    return { deletedCount: 0, deletedIds: [], error: `GET comments HTTP ${res.status}` };
-  }
-  const data = await res.json();
-  const comments = data?.comments || [];
-  const deletedIds = [];
-  for (const c of comments) {
-    const raw = JSON.stringify(c.body || '');
-    if (raw.includes('Notchcard-Key:')) {
-      const del = await api
-        .asApp()
-        .requestJira(route`/rest/api/3/issue/${issueKey}/comment/${c.id}`, {
-          method: 'DELETE',
-        });
-      if (del.ok || del.status === 204) {
-        deletedIds.push(String(c.id));
+export async function deleteNotchcardComments(issueKey, ids, client = api) {
+  const result = { deletedCount: 0 };
+  if (!issueKey || !Array.isArray(ids)) return result;
+  for (const id of new Set(ids.filter(isCommentId).map(String))) {
+    try {
+      const response = await client.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/comment/${id}`, {
+        method: 'DELETE',
+      });
+      if (response.status === 404) continue;
+      if (response.ok || response.status === 204) {
+        result.deletedCount++;
+        continue;
       }
+    } catch {
+      // Keep processing the remaining recorded IDs after a transport failure.
     }
+    result.error = 'Could not delete some Jira comments.';
   }
-  return { deletedCount: deletedIds.length, deletedIds };
+  return result;
 }
