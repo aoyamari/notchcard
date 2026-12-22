@@ -182,11 +182,15 @@ export function levenshtein(a, b) {
   return prev[b.length];
 }
 
+const MONTH_NAMES = [
+  'january', 'february', 'march', 'april', 'may', 'june',
+  'july', 'august', 'september', 'october', 'november', 'december',
+];
+
 export function parseCalendarDate(raw) {
   if (!raw) return null;
   const s = String(raw).trim();
-  // Do not treat strings with explicit timezones/hours as pure calendar dates
-  if (/\b(?:utc|gmt|wib|wita|wit|jst|est|pst|cet|\d{1,2}:\d{2})\b/i.test(s)) return null;
+  if (s.length > 32) return null;
 
   const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
@@ -206,15 +210,14 @@ export function parseCalendarDate(raw) {
     return null;
   }
 
-  // Only parse pure date strings (avoid strings containing extra commentary/injection)
-  if (s.length > 32) return null;
-  const ts = Date.parse(s);
-  if (Number.isNaN(ts)) return null;
-  const d = new Date(ts);
-  const y = d.getUTCFullYear();
-  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
-  const day = String(d.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+  // Match only whole dates, never times or zones. Local midnight can be yesterday in UTC.
+  const named = s.toLowerCase().match(/^(?:([a-z]+)\s+(\d{1,2})|(\d{1,2})\s+([a-z]+)),?\s+(\d{4})$/);
+  if (!named) return null;
+  const name = named[1] || named[4];
+  const day = named[2] || named[3];
+  const month = MONTH_NAMES.findIndex((m) => name === m || name === m.slice(0, 3)) + 1;
+  if (!month || Number(day) < 1 || Number(day) > 31) return null;
+  return `${named[5]}-${String(month).padStart(2, '0')}-${day.padStart(2, '0')}`;
 }
 
 function extractNumericAndUnitTokens(text) {

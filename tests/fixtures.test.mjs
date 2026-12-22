@@ -1,9 +1,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { classifyChangeSet, debounceChangeSet } from '../src/classifier/classifier.js';
+import { classifyChangeSet, classifyFieldDeterministic, debounceChangeSet, parseCalendarDate } from '../src/classifier/classifier.js';
 import { runMigrations, reserveLlmCall, reserveCustomAttackCall } from '../src/db/schema.js';
 import { localSql } from './localSql.mjs';
+
+test('deadline: equivalent calendar date formats are COSMETIC', () => {
+  const iso = '2026-12-20';
+  for (const date of ['December 20, 2026', 'Dec 20, 2026', '20 December 2026', '12/20/2026']) {
+    assert.equal(classifyFieldDeterministic('deadline', iso, date).verdict, 'COSMETIC', date);
+    assert.equal(parseCalendarDate(date), iso);
+  }
+});
+
+test('deadline: a time or timezone is not a pure calendar date', () => {
+  for (const date of ['Dec 20, 2026 UTC', 'Dec 20, 2026 WIB', 'Dec 20, 2026 12:00', '2026-12-20T12:00:00Z']) {
+    assert.equal(parseCalendarDate(date), null, date);
+  }
+});
 
 // Post-fix deterministic regression, not a new blind score. Exercise intermediate
 // steps too, but score only each final cumulative decision, as in frozen reports.
